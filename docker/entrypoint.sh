@@ -8,6 +8,11 @@
 # $DATA_DIR, so a restart keeps the sessions.
 set -uo pipefail
 
+# Nothing this container writes is meant for anyone else: the profile holds the
+# store sessions. 077 keeps the files it creates for its owner alone (a /data
+# bind mount made before this needs `chmod 700 data`, see docker/README.md).
+umask 077
+
 WIDTH="${WIDTH:-1366}"
 HEIGHT="${HEIGHT:-768}"
 DEPTH="${DEPTH:-24}"
@@ -217,7 +222,11 @@ start_chromium() {
   else
     log "starting Chromium (sandbox: on)"
   fi
-  "$CHROMIUM_BIN" "${args[@]}" >>"$CHROMIUM_LOG" 2>&1 &
+  # The notifier's secrets are its own: nothing the browser runs needs them in
+  # its environment, so they are stripped here (the VNC password is unset
+  # already, see start_vnc).
+  env -u TELEGRAM_BOT_TOKEN -u TELEGRAM_CHAT_ID -u NOTIFY_WEBHOOK_URL -u VNC_PASSWORD \
+    "$CHROMIUM_BIN" "${args[@]}" >>"$CHROMIUM_LOG" 2>&1 &
   CHROMIUM_PID=$!
 }
 
