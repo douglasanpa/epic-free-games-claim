@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# The container's scripts run on Linux: a CRLF here breaks them.
+*.sh text eol=lf

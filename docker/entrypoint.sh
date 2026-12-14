@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# Free Game Claimer in a container: a virtual X display, a VNC/noVNC view of it
+# (to sign in to the stores and pass a captcha), the notifier, and Chromium
+# loading the built extension. Headed on purpose: Epic answers headless
+# browsers with 403. See docker/README.md.
+#
+# Everything stays in this container: the profile (cookies, settings) lives in
+# $DATA_DIR, so a restart keeps the sessions.
+set -uo pipefail
+
+WIDTH="${WIDTH:-1366}"
+HEIGHT="${HEIGHT:-768}"
+DEPTH="${DEPTH:-24}"
+export DISPLAY="${DISPLAY:-:99}"
+DATA_DIR="${DATA_DIR:-/data}"
+PROFILE_DIR="$DATA_DIR/profile"
+CHROMIUM_LOG="$DATA_DIR/chromium.log"
+EXTENSION_DIR="${EXTENSION_DIR:-/opt/fgc/extension}"
+NOVNC_DIR="${NOVNC_DIR:-/opt/fgc/novnc}"
+NOVNC_PORT="${NOVNC_PORT:-6080}"
+VNC_PORT="${VNC_PORT:-5900}"
+NOTIFY_PORT="${NOTIFY_PORT:-8765}"
+CHROMIUM_BIN="${CHROMIUM_BIN:-chromium}"
+# Written once the browser has opened its first window: the popup tab it opens
+# for the first run is not opened again after that.
+FIRST_RUN_MARKER="$DATA_DIR/.browser-started"
+# A browser that dies sooner than this is reported as a failure (a sandbox or
+# display problem), not as a normal restart.
+SHORT_LIFE_SECONDS=10
+
+STOPPING=0
+# Set when Chromium refused to start with its sandbox (a container without
+# CAP_SYS_ADMIN, which is the default): the next attempts use --no-sandbox.
+# CHROMIUM_NO_SANDBOX skips the attempt entirely (1) or forbids the fallback
+# (0); unset tries the sandbox first.
+SANDBOX_FALLBACK=0
+CHROMIUM_PID=""
+XVFB_PID=""
+OPENBOX_PID=""
+X11VNC_PID=""
+WEBSOCKIFY_PID=""
+NOTIFIER_PID=""
+
+log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"; }
+die() { log "error: $*"; exit 1; }
+
+# The id Chromium gives an unpacked extension: the first 32 hex digits of the
+# absolute path's SHA-256, with each digit shifted into a-p.
+extension_id() {
+  python3 - "$EXTENSION_DIR" <<'PY'
+import hashlib
+import sys
+
+digest = hashlib.sha256(sys.argv[1].encode()).hexdigest()[:32]
+print(''.join(chr(ord('a') + int(digit, 16)) for digit in digest))
+PY
+}
+
+shutdown() {
+  [ "$STOPPING" = "1" ] && return
+  STOPPING=1
+  log "stopping"
+  if [ -n "$CHROMIUM_PID" ] && kill -0 "$CHROMIUM_PID" 2>/dev/null; then
+    # Calm, so it writes its cookies back before it goes: the owner's
+    # sessions must survive the restart.
+    log "closing Chromium so the profile is saved"
+    kill -TERM "$CHROMIUM_PID" 2>/dev/null
+    for _ in $(seq 1 40); do
+      kill -0 "$CHROMIUM_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if kill -0 "$CHROMIUM_PID" 2>/dev/null; then
+      log "Chromium did not close in 20 s; killing it"
+      kill -KILL "$CHROMIUM_PID" 2>/dev/null
+    fi
+  fi
+  for pid in "$NOTIFIER_PID" "$WEBSOCKIFY_PID" "$X11VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+  done
+  log "stopped"
+  exit 0
+}
+trap shutdown SIGTERM SIGINT
+
+start_display() {
+  local number="${DISPLAY#:}"
+  log "Xvfb on $DISPLAY, ${WIDTH}x${HEIGHT}x${DEPTH}"
+  Xvfb "$DISPLAY" -screen 0 "${WIDTH}x${HEIGHT}x${DEPTH}" -nolisten tcp +extension RANDR &
+  XVFB_PID=$!
+  for _ in $(seq 1 50); do
+    [ -e "/tmp/.X11-unix/X$number" ] && return 0
+    kill -0 "$XVFB_PID" 2>/dev/null || die "Xvfb exited (see the log above)"
+    sleep 0.2
+  done
+  die "Xvfb did not come up on $DISPLAY"
+}
+
+start_window_manager() {
+  # Without one, Chromium's window has no decorations and dialogs can land
+  # behind it; openbox is the smallest one that behaves.
+  openbox --sm-disable &
+  OPENBOX_PID=$!
+  log "openbox started"
+}
+
+start_vnc() {
+  local auth=()
+  if [ -n "${VNC_PASSWORD:-}" ]; then
+    if [ "${#VNC_PASSWORD}" -gt 8 ]; then
+      log "note: VNC uses only the first 8 characters of VNC_PASSWORD"
+    fi
+    # The VNC protocol's own obfuscated form, in the container's /tmp.
+    if ! x11vnc -storepasswd "$VNC_PASSWORD" /tmp/x11vnc.pass >/dev/null 2>&1; then
+      die "could not store VNC_PASSWORD"
+    fi
+    auth=(-rfbauth /tmp/x11vnc.pass)
+  else
+    log "================================================================"
+    log " WARNING: VNC_PASSWORD is empty, so this desktop has NO password."
+    log " Anyone who can reach port $NOVNC_PORT gets your store accounts."
+    log " Set VNC_PASSWORD and restart, and publish the port on your LAN"
+    log " or VPN only."
+    log "================================================================"
+  fi
+  # -localhost: the VNC port itself stays closed; noVNC/websockify is the way in.
+  x11vnc -display "$DISPLAY" -localhost -forever -shared -rfbport "$VNC_PORT" \
+    -noxdamage -repeat "${auth[@]}" >/tmp/x11vnc.log 2>&1 &
+  X11VNC_PID=$!
+  log "x11vnc on 127.0.0.1:$VNC_PORT"
+}
+
+start_novnc() {
+  mkdir -p "$NOVNC_DIR"
+  cat >"$NOVNC_DIR/index.html" <<'HTML'
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&amp;resize=scale">
+    <title>Free Game Claimer</title>
+  </head>
+  <body>
+    <p><a href="vnc.html?autoconnect=1&amp;resize=scale">Open the desktop</a></p>
+  </body>
+</html>
+HTML
+  websockify --web "$NOVNC_DIR" "$NOVNC_PORT" "127.0.0.1:$VNC_PORT" >/tmp/websockify.log 2>&1 &
+  WEBSOCKIFY_PID=$!
+  log "noVNC on http://0.0.0.0:$NOVNC_PORT/ (vnc.html)"
+}
+
+start_notifier() {
+  # Started before the browser, so its first event has somewhere to go.
+  NOTIFY_PORT="$NOTIFY_PORT" python3 /opt/fgc/notifier.py &
+  NOTIFIER_PID=$!
+  log "notifier on http://127.0.0.1:$NOTIFY_PORT/event"
+}
+
+# A previous run left these when the container stopped without closing
+# Chromium; the container's hostname changes between runs, so Chromium would
+# refuse to use the profile with them in it.
+clear_stale_locks() {
+  local lock
+  for lock in SingletonLock SingletonSocket SingletonCookie; do
+    [ -e "$PROFILE_DIR/$lock" ] || [ -L "$PROFILE_DIR/$lock" ] || continue
+    log "removing stale $lock"
+    rm -f "$PROFILE_DIR/$lock"
+  done
+}
+
+start_chromium() {
+  local initial_url="${1:-}"
+  local args=(
+    "--user-data-dir=$PROFILE_DIR"
+    "--load-extension=$EXTENSION_DIR"
+    # Chromium 137+ ignores --load-extension unless this feature is off.
+    "--disable-features=DisableLoadExtensionCommandLineSwitch"
+    "--no-first-run"
+    "--no-default-browser-check"
+    "--password-store=basic"
+    "--lang=en-US"
+    "--window-position=0,0"
+    "--window-size=${WIDTH},${HEIGHT}"
+    # Xvfb has no GL: software rendering keeps the log free of GPU errors.
+    "--disable-gpu"
+  )
+  if [ "${CHROMIUM_NO_SANDBOX:-}" = "1" ] || [ "$SANDBOX_FALLBACK" = "1" ]; then
+    args+=("--no-sandbox")
+  fi
+  if [ -n "${CHROMIUM_DEBUG_PORT:-}" ]; then
+    # Troubleshooting only (docker/README.md): bound to the container's own
+    # loopback, never published.
+    args+=("--remote-debugging-port=$CHROMIUM_DEBUG_PORT")
+  fi
+  [ -n "$initial_url" ] && args+=("$initial_url")
+
+  if [ "${CHROMIUM_NO_SANDBOX:-}" = "1" ] || [ "$SANDBOX_FALLBACK" = "1" ]; then
+    log "starting Chromium (sandbox: off)"
+  else
+    log "starting Chromium (sandbox: on)"
+  fi
+  "$CHROMIUM_BIN" "${args[@]}" >>"$CHROMIUM_LOG" 2>&1 &
+  CHROMIUM_PID=$!
+}
+
+start_display
+start_window_manager
+start_vnc
+start_novnc
+start_notifier
+
+mkdir -p "$PROFILE_DIR" || die "cannot use $DATA_DIR"
+clear_stale_locks
+
+first_run=1
+[ -f "$FIRST_RUN_MARKER" ] && first_run=0
+
+while [ "$STOPPING" = "0" ]; do
+  initial_url=""
+  if [ "$first_run" = "1" ]; then
+    # The popup, where the stores and the schedule are switched on: the owner
+    # should not have to find the puzzle icon over VNC.
+    initial_url="chrome-extension://$(extension_id)/popup.html"
+    log "first run: opening $initial_url (the extension's popup)"
+  fi
+  clear_stale_locks
+  start_chromium "$initial_url"
+  started=$SECONDS
+
+  # The popup counts as shown once the browser has stayed up: a first attempt
+  # that dies at once is retried, and opens it then.
+  if [ "$first_run" = "1" ]; then
+    sleep 3
+    if kill -0 "$CHROMIUM_PID" 2>/dev/null; then
+      touch "$FIRST_RUN_MARKER"
+      first_run=0
+    fi
+  fi
+
+  wait "$CHROMIUM_PID"
+  code=$?
+  [ "$STOPPING" = "1" ] && break
+  lived=$((SECONDS - started))
+  log "Chromium exited after ${lived}s (code $code); see $CHROMIUM_LOG"
+
+  if [ "$lived" -lt "$SHORT_LIFE_SECONDS" ] && [ "$code" != "0" ] && [ "$SANDBOX_FALLBACK" = "0" ]; then
+    case "${CHROMIUM_NO_SANDBOX:-}" in
+      0)
+        log "CHROMIUM_NO_SANDBOX=0: refusing to start without the sandbox; see $CHROMIUM_LOG"
+        ;;
+      *)
+        # A default Docker container has no CAP_SYS_ADMIN, so Chromium's
+        # sandbox can't create its namespaces: "No usable sandbox!". Tried
+        # once with it (above), so it goes on without, loudly.
+        SANDBOX_FALLBACK=1
+        log "================================================================"
+        log " Chromium could not use its sandbox in this container."
+        log " Restarting it with --no-sandbox: the pages it opens are trusted"
+        log " stores only, and its profile is this container's own."
+        log " Set CHROMIUM_NO_SANDBOX=1 to skip the attempt, or 0 to refuse"
+        log " this fallback (docker/README.md)."
+        log "================================================================"
+        continue
+        ;;
+    esac
+  fi
+
+  log "restarting Chromium in 5 s"
+  sleep 5
+done

@@ -1,0 +1,9 @@
+# Keeps the build context small: the image builds from the repository root.
+.git
+.github
+.idea
+data
+**/node_modules
+**/dist
+**/.wxt
+**/*.log

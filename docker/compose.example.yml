@@ -1,0 +1,40 @@
+# Free Game Claimer in Docker: an example compose file. Copy it to
+# docker-compose.yml, change the values marked below, then:
+#
+#   docker compose up -d --build
+#
+# The browser profile (store sessions, settings, claimed games) lives in
+# ./data, which must belong to uid 1000 (the container's user):
+#
+#   mkdir -p data && sudo chown -R 1000:1000 data
+#
+# See docker/README.md.
+services:
+  free-game-claimer:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: free-game-claimer:latest
+    container_name: free-game-claimer
+    restart: unless-stopped
+    ports:
+      # noVNC. Publish it on your LAN or VPN only, never on the internet.
+      - "6080:6080"
+    volumes:
+      # The browser profile: what keeps the store sessions across restarts.
+      - ./data:/data
+    environment:
+      # CHANGE ME. VNC uses only the first 8 characters of it.
+      VNC_PASSWORD: "change-me"
+      TZ: "America/Sao_Paulo"
+      # Most containers can't run Chromium's sandbox (see the README).
+      CHROMIUM_NO_SANDBOX: "1"
+      # Notifications, all optional:
+      # TELEGRAM_BOT_TOKEN: "123456:abc..."
+      # TELEGRAM_CHAT_ID: "-1001234567890"
+      # NOTIFY_WEBHOOK_URL: "https://example.com/epic-free-games"
+      # The virtual screen (the default is a 1366x768 desktop):
+      # WIDTH: "1366"
+      # HEIGHT: "768"
+    shm_size: 1gb
+    mem_limit: 1500m
