@@ -165,6 +165,19 @@ def notify(event):
         threading.Thread(target=send_webhook, args=(payload,), daemon=True).start()
 
 
+def is_json_content_type(value):
+    """`application/json`, with or without `; charset=...`: anything else is
+    refused (415). A page in the browser can post a form or `text/plain` to
+    loopback without a preflight, so requiring JSON is what stops a store's own
+    page, or an ad in it, from forging a `claimed`. The extension asks for JSON
+    (see dockerNotify.ts), which a page cannot send without a preflight this
+    server never answers."""
+    if not value:
+        return False
+    kind = value.split(";")[0].strip().lower()
+    return kind == "application/json"
+
+
 class Handler(BaseHTTPRequestHandler):
     # One line per request is noise next to the events themselves.
     def log_message(self, fmt, *args):
@@ -191,6 +204,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         raw = self.rfile.read(min(length, 8192)) if length > 0 else b"{}"
+        # Before looking at the body: only the extension's JSON, nothing a page
+        # could send without a preflight (see is_json_content_type).
+        if not is_json_content_type(self.headers.get("Content-Type")):
+            self._reply(415, "content-type must be application/json\n")
+            return
         try:
             event = json.loads(raw or b"{}")
         except json.JSONDecodeError:
