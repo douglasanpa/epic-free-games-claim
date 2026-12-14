@@ -38,7 +38,7 @@ On a phone? On Android it runs in Firefox for Android: install it from the same 
 
 The first claim runs 30 minutes after installation.
 
-It claims while the browser is running. On Android, Firefox is stopped in the background, so the check runs when you open Firefox again. To claim while your computer is off, the browser has to run on a machine that stays on, in a normal window (Epic blocks headless browsers). [vogler/free-games-claimer](https://github.com/vogler/free-games-claimer) is a command-line tool made for servers.
+It claims while the browser is running. On Android, Firefox is stopped in the background, so the check runs when you open Firefox again. To claim while your computer is off, the browser has to run on a machine that stays on, in a normal window (Epic blocks headless browsers). This repository also builds a [Docker image](docker/README.md) for exactly that: Chromium on a virtual display inside a container, with a page to sign in to the stores and pass a captcha, and optional Telegram or webhook notices. [vogler/free-games-claimer](https://github.com/vogler/free-games-claimer) is a command-line tool made for servers.
 
 ## What it can and can't access
 
