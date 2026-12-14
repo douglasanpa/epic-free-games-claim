@@ -30,8 +30,13 @@ CHROMIUM_BIN="${CHROMIUM_BIN:-chromium}"
 # for the first run is not opened again after that.
 FIRST_RUN_MARKER="$DATA_DIR/.browser-started"
 # A browser that dies sooner than this is reported as a failure (a sandbox or
-# display problem), not as a normal restart.
+# display problem), not as a normal restart. It is also how long the browser
+# has to stay up before the first-run popup counts as shown (a first attempt
+# that dies at once would otherwise leave the popup closed for good).
 SHORT_LIFE_SECONDS=10
+# The browser's own log, rotated to $CHROMIUM_LOG.1 on each start once it is
+# this big: a restart loop on a Raspberry Pi's SD card fills the disk fast.
+CHROMIUM_LOG_MAX_BYTES=$((10 * 1024 * 1024))
 
 STOPPING=0
 # Set when Chromium refused to start with its sandbox (a container without
@@ -200,8 +205,20 @@ clear_stale_locks() {
   done
 }
 
+# One previous log is enough: a browser that fails in a loop keeps the last
+# 10 MB of reasons to read, and no more.
+rotate_chromium_log() {
+  [ -f "$CHROMIUM_LOG" ] || return 0
+  local size
+  size=$(wc -c <"$CHROMIUM_LOG" 2>/dev/null || echo 0)
+  [ "$size" -gt "$CHROMIUM_LOG_MAX_BYTES" ] || return 0
+  log "rotating $CHROMIUM_LOG ($((size / 1024 / 1024)) MB) to $CHROMIUM_LOG.1"
+  mv -f "$CHROMIUM_LOG" "$CHROMIUM_LOG.1"
+}
+
 start_chromium() {
   local initial_url="${1:-}"
+  rotate_chromium_log
   local args=(
     "--user-data-dir=$PROFILE_DIR"
     "--load-extension=$EXTENSION_DIR"
@@ -291,11 +308,17 @@ while [ "$STOPPING" = "0" ]; do
   start_chromium "$initial_url"
   started=$SECONDS
 
-  # The popup counts as shown once the browser has stayed up: a first attempt
-  # that dies at once is retried, and opens it then.
+  # The popup counts as shown once the browser has survived for a while: an
+  # attempt that dies at once is retried, and opens it then. A slow board can
+  # fail the sandbox attempt well after a few seconds, so this waits the same
+  # short life the rest of the loop calls a failure. In 0.5 s steps, so the
+  # stop signals are not held up by it.
   if [ "$first_run" = "1" ]; then
-    sleep 3
-    if kill -0 "$CHROMIUM_PID" 2>/dev/null; then
+    for _ in $(seq 1 $((SHORT_LIFE_SECONDS * 2))); do
+      kill -0 "$CHROMIUM_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if [ "$STOPPING" = "0" ] && kill -0 "$CHROMIUM_PID" 2>/dev/null; then
       touch "$FIRST_RUN_MARKER"
       first_run=0
     fi
