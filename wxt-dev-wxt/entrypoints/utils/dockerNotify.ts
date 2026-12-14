@@ -66,7 +66,7 @@ export async function notifyClaimed(platform: Platforms, url: string | undefined
     } catch {
         // An unreadable list only costs the title.
     }
-    dockerNotify({ type: "claimed", store: platform, title, url });
+    dockerNotify({ type: "claimed", store: platform, title, url: addressWithoutQuery(url) });
 }
 
 async function listedTitle(platform: Platforms, url: string | undefined): Promise<string | undefined> {
@@ -81,6 +81,17 @@ async function listedTitle(platform: Platforms, url: string | undefined): Promis
 function pagePath(url: string | undefined): string | undefined {
     try {
         return new URL(url ?? "").pathname.replace(/\/+$/, "") || undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+// What leaves the extension (to a webhook the owner chose) is the page, not
+// whatever its query or fragment carried.
+function addressWithoutQuery(url: string | undefined): string | undefined {
+    try {
+        const address = new URL(url ?? "");
+        return address.origin + address.pathname;
     } catch {
         return undefined;
     }
