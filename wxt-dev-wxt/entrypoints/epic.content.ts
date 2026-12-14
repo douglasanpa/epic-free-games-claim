@@ -25,6 +25,7 @@ import {
     startCheckoutTrace,
 } from "@/entrypoints/utils/epicCheckoutTrace.ts";
 import {describeError} from "@/entrypoints/utils/diagnosticText.ts";
+import {isDockerBuild} from "@/entrypoints/utils/dockerNotify.ts";
 import {finishEpicClaim} from "@/entrypoints/utils/epicClaimEnd.ts";
 import {checkoutDeadlineAfterClick, readEpicPurchaseDone} from "@/entrypoints/utils/epicPurchaseDone.ts";
 import {t} from "@/entrypoints/utils/i18n.ts";
@@ -162,7 +163,8 @@ export default defineContentScript({
             }
             if (page.kind === 'owned') {
                 console.log('[claimer] Already in library');
-                await markClaimed();
+                // Recorded, but not announced as a claim: it was not one.
+                await markClaimed(true);
                 await reportHealth();
                 await closeCurrentTab();
                 return;
@@ -361,9 +363,16 @@ export default defineContentScript({
         // EPIC_CLAIMED_KEY), which records it from this tab's address. A lost
         // message only costs a retry, whose tab then finds the game "In Library".
         // Never throws: the tab must still close after it.
-        async function markClaimed() {
+        async function markClaimed(alreadyOwned = false) {
             try {
-                await browser.runtime.sendMessage({ target: 'background', action: 'epicClaimed' });
+                const message = { target: 'background', action: 'epicClaimed' };
+                // A game that was in the library already is recorded the same
+                // way, but nothing was claimed now, so the Docker build's
+                // notifier must not announce it (see background.ts). Only that
+                // build adds the field: a store build sends the same message it
+                // always did.
+                const owned = alreadyOwned && isDockerBuild;
+                await browser.runtime.sendMessage(owned ? { ...message, data: { owned: true } } : message);
             } catch (error: unknown) {
                 console.error('[claimer] Could not record the claim:', error);
             }

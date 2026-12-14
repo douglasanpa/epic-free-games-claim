@@ -22,6 +22,7 @@ import { readActivityLog } from '../utils/activityLog';
 import { storage } from '#imports';
 import { LAST_CHECK_AT_KEY } from '../utils/newGames';
 import { CLAIM_PROGRESS_KEY } from '../utils/claimProgress';
+import { notifyClaimed } from '../utils/dockerNotify';
 
 // Passthrough spies: only the recheckLogins suite swaps in answers.
 vi.mock('../utils/gogGiveaway', async (importOriginal) => {
@@ -31,6 +32,12 @@ vi.mock('../utils/gogGiveaway', async (importOriginal) => {
 vi.mock('../utils/indieGalaGiveaway', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/indieGalaGiveaway')>();
   return { ...actual, fetchFreebiesPage: vi.fn(actual.fetchFreebiesPage) };
+});
+// Passthrough spy: the claim-notice test below reads it (dockerNotify does
+// nothing outside the Docker build, so this is the only way to see the call).
+vi.mock('../utils/dockerNotify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/dockerNotify')>();
+  return { ...actual, notifyClaimed: vi.fn(actual.notifyClaimed) };
 });
 
 // fake-browser implements neither `permissions` nor `scripting`. Every optional
@@ -3414,6 +3421,28 @@ describe('getEpicGamesList claiming', () => {
     await runner.handleMessage({ target: 'background', action: 'epicClaimed' }, { url: 'https://store.epicgames.com/en-US/free-games' } as never);
 
     expect(await getStorageItem('epicClaimed')).toEqual(['p/pinlody-midnight-gold-0befd9']);
+  });
+
+  // Docker builds only (see dockerNotify.ts): "claimed" is for a game claimed
+  // now. A tab that found the game in the library already records it the same
+  // way, and says so, so nothing is announced for it.
+  it('announces the claim a tab confirmed, and nothing for a game that was already in the library', async () => {
+    const { runner } = epicRunner();
+    vi.mocked(notifyClaimed).mockClear();
+
+    await runner.handleMessage(
+      { target: 'background', action: 'epicClaimed', data: { owned: true } },
+      { url: 'https://store.epicgames.com/p/pinlody-midnight-gold-0befd9' } as never,
+    );
+    expect(await getStorageItem('epicClaimed')).toEqual(['p/pinlody-midnight-gold-0befd9']);
+    expect(notifyClaimed).not.toHaveBeenCalled();
+
+    await runner.handleMessage(
+      { target: 'background', action: 'epicClaimed' },
+      { url: 'https://store.epicgames.com/p/sker-ritual-aac702' } as never,
+    );
+    expect(notifyClaimed).toHaveBeenCalledTimes(1);
+    expect(notifyClaimed).toHaveBeenCalledWith(Platforms.Epic, 'https://store.epicgames.com/p/sker-ritual-aac702');
   });
 
   // PR #110: a run pruned the record from what it had read, so a claim a tab

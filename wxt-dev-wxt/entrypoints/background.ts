@@ -1139,8 +1139,10 @@ export const background = {
       const key = sender?.url ? epicProductKey(sender.url) : null;
       if (key) {
         await this.addEpicProductKey(EPIC_CLAIMED_KEY, key);
-        // Docker builds only (see dockerNotify.ts).
-        void notifyClaimed(Platforms.Epic, sender?.url);
+        // Docker builds only (see dockerNotify.ts), and only for a game that
+        // was claimed just now: one that was in the library already is
+        // recorded, but there is nothing to announce (see epic.content.ts).
+        if (request.data?.owned !== true) void notifyClaimed(Platforms.Epic, sender?.url);
       }
     } else if (request.action === "pendingRedemption") {
       return await this.changePendingRedemptions(request.data);
