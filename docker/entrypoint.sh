@@ -26,13 +26,9 @@ NOVNC_PORT="${NOVNC_PORT:-6080}"
 VNC_PORT="${VNC_PORT:-5900}"
 NOTIFY_PORT="${NOTIFY_PORT:-8765}"
 CHROMIUM_BIN="${CHROMIUM_BIN:-chromium}"
-# Written once the browser has opened its first window: the popup tab it opens
-# for the first run is not opened again after that.
-FIRST_RUN_MARKER="$DATA_DIR/.browser-started"
 # A browser that dies sooner than this is reported as a failure (a sandbox or
-# display problem), not as a normal restart. It is also how long the browser
-# has to stay up before the first-run popup counts as shown (a first attempt
-# that dies at once would otherwise leave the popup closed for good).
+# display problem), not as a normal restart. A browser that lived longer and
+# exited with code 0 most likely lost its last window (see the loop below).
 SHORT_LIFE_SECONDS=10
 # The browser's own log, rotated to $CHROMIUM_LOG.1 on each start once it is
 # this big: a restart loop on a Raspberry Pi's SD card fills the disk fast.
@@ -293,36 +289,20 @@ WATCHED_PIDS=("$XVFB_PID" "$X11VNC_PID" "$WEBSOCKIFY_PID" "$NOTIFIER_PID")
 mkdir -p "$PROFILE_DIR" || die "cannot use $DATA_DIR"
 clear_stale_locks
 
-first_run=1
-[ -f "$FIRST_RUN_MARKER" ] && first_run=0
+# The extension's own popup, opened as the browser's first tab on every start:
+# the one tab the extension never closes. Claim tabs are opened in the last
+# focused window and the content script closes each at its end, so without it
+# the last claim tab of a window is also the window's last tab, and Chromium
+# exits when its last window closes (code 0 on Linux) — taking the run in
+# progress with it. It is also where the stores and the schedule are switched
+# on, so the owner should not have to find the puzzle icon over VNC.
+POPUP_URL="chrome-extension://$(extension_id)/popup.html"
 
 while [ "$STOPPING" = "0" ]; do
-  initial_url=""
-  if [ "$first_run" = "1" ]; then
-    # The popup, where the stores and the schedule are switched on: the owner
-    # should not have to find the puzzle icon over VNC.
-    initial_url="chrome-extension://$(extension_id)/popup.html"
-    log "first run: opening $initial_url (the extension's popup)"
-  fi
   clear_stale_locks
-  start_chromium "$initial_url"
+  log "opening $POPUP_URL (the extension's popup, which stays open)"
+  start_chromium "$POPUP_URL"
   started=$SECONDS
-
-  # The popup counts as shown once the browser has survived for a while: an
-  # attempt that dies at once is retried, and opens it then. A slow board can
-  # fail the sandbox attempt well after a few seconds, so this waits the same
-  # short life the rest of the loop calls a failure. In 0.5 s steps, so the
-  # stop signals are not held up by it.
-  if [ "$first_run" = "1" ]; then
-    for _ in $(seq 1 $((SHORT_LIFE_SECONDS * 2))); do
-      kill -0 "$CHROMIUM_PID" 2>/dev/null || break
-      sleep 0.5
-    done
-    if [ "$STOPPING" = "0" ] && kill -0 "$CHROMIUM_PID" 2>/dev/null; then
-      touch "$FIRST_RUN_MARKER"
-      first_run=0
-    fi
-  fi
 
   wait_for_exit
   code=$?
@@ -337,6 +317,13 @@ while [ "$STOPPING" = "0" ]; do
   fi
   lived=$((SECONDS - started))
   log "Chromium exited after ${lived}s (code $code); see $CHROMIUM_LOG"
+  if [ "$code" = "0" ] && [ "$lived" -ge "$SHORT_LIFE_SECONDS" ]; then
+    # Nothing here closed it and it had been up for a while: its last window
+    # was closed. A claim run in progress ended there and does not come back
+    # (the extension's isClaiming record does not stop the next run, and nothing
+    # resumes one), so this says so instead of leaving it unexplained.
+    log "code 0 after ${lived}s: most likely its last window was closed. Keep the Free Game Claimer tab open (docker/README.md): the browser is back in 5 s, but a claim run that was going ends here and continues only at the next scheduled time or with Claim now"
+  fi
 
   if [ "$lived" -lt "$SHORT_LIFE_SECONDS" ] && [ "$code" != "0" ] && [ "$SANDBOX_FALLBACK" = "0" ]; then
     case "${CHROMIUM_NO_SANDBOX:-}" in
