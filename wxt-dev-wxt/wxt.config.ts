@@ -3,7 +3,7 @@ import { copyFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 // Relative imports: the config loads outside Vite, so the `@/` alias isn't set up yet.
-import { withOptionalHostAccess } from './entrypoints/utils/optionalAccess.ts';
+import { withDockerHostAccess, withOptionalHostAccess } from './entrypoints/utils/optionalAccess.ts';
 import { RUNTIME_CONTENT_SCRIPT_MATCHES } from './entrypoints/utils/runtimeContentScripts.ts';
 
 // WXT's manifest type predates Mozilla's data_collection_permissions, so the
@@ -89,8 +89,14 @@ export default defineConfig({
     // WXT adds every runtime content script's matches to host_permissions;
     // those and the optional groups' origins move to the optional list. The
     // hook's contract is to edit the manifest it's handed, hence the assign.
+    // The Docker image's build (WXT_DOCKER=1, see docker/Dockerfile) grants
+    // every one of them at install instead, so the owner it is meant for never
+    // meets a permission prompt over noVNC.
     'build:manifestGenerated': (wxt, manifest) => {
-      Object.assign(manifest, withOptionalHostAccess(manifest, wxt.config.manifestVersion, RUNTIME_CONTENT_SCRIPT_MATCHES));
+      const hostAccess = process.env.WXT_DOCKER === '1'
+          ? withDockerHostAccess(manifest, RUNTIME_CONTENT_SCRIPT_MATCHES)
+          : withOptionalHostAccess(manifest, wxt.config.manifestVersion, RUNTIME_CONTENT_SCRIPT_MATCHES);
+      Object.assign(manifest, hostAccess);
     },
   },
 });

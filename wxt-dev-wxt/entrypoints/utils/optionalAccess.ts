@@ -263,3 +263,27 @@ export function withOptionalHostAccess(
     [optionalKey]: [...new Set([...(manifest[optionalKey] ?? []), ...declared])],
   };
 }
+
+// Where the Docker image's notifier listens (see docker/notifier.py). Only
+// that build declares it: a store build has no reason to reach it.
+export const DOCKER_NOTIFIER_ORIGIN = "http://127.0.0.1:8765/*";
+
+// For the same hook, when WXT_DOCKER=1 (see docker/Dockerfile): every group is
+// granted at install instead of asked for from the popup. In the container the
+// owner works through noVNC, where a permission prompt is one more thing to
+// find, and the popup needs no prompt for a group it already has
+// (toggleWithAccess sets the flag of one whose hosts are granted).
+// Same input as withOptionalHostAccess, so a runtime match is still kept.
+export function withDockerHostAccess(
+    manifest: Readonly<ManifestPermissions>,
+    runtimeMatches: readonly string[]
+): ManifestPermissions {
+  const granted = [
+    ...(manifest.host_permissions ?? []),
+    ...OPTIONAL_ORIGINS,
+    ...runtimeMatches,
+    DOCKER_NOTIFIER_ORIGIN,
+  ];
+  // Nothing optional: no group can be asked for, so neither list is declared.
+  return { host_permissions: [...new Set(granted)] };
+}

@@ -167,6 +167,7 @@ import {
   recordHealthOk,
 } from "@/entrypoints/utils/health.ts";
 import {logActivity, logError, pageAddress} from "@/entrypoints/utils/activityLog.ts";
+import {dockerNotify, notifyClaimed} from "@/entrypoints/utils/dockerNotify.ts";
 import {scrubText} from "@/entrypoints/utils/diagnosticText.ts";
 import {t} from "@/entrypoints/utils/i18n.ts";
 import {markWhatsNewSeen} from "@/entrypoints/utils/whatsNew.ts";
@@ -268,6 +269,10 @@ export const background = {
   async main() {
     // First, so nothing below can fail unseen.
     this.watchErrors();
+
+    // Docker builds only (see dockerNotify.ts): the container's log says which
+    // version is up.
+    dockerNotify({type: "started", message: `Free Game Claimer ${extensionVersion()}`});
 
     browser.runtime.onStartup.addListener(() => this.handleStartup());
 
@@ -517,6 +522,8 @@ export const background = {
       await setStorageItem("isClaiming", false);
       await this.showRunResult();
       await logActivity(`run (${trigger}${this.listOnlyThisRun ? ", list only" : ""}): ${this.describeRun()}`);
+      // Docker builds only (see dockerNotify.ts): the run's summary.
+      dockerNotify({type: "run_finished", message: `run (${trigger}): ${this.describeRun()}`});
     }
   },
 
@@ -668,12 +675,20 @@ export const background = {
     this.storeChecksThisRun++;
     this.runOutcomes = [...this.runOutcomes, `${platform} ${problem}`];
     if (problem === "network") this.unreachableStoresThisRun++;
-    await recordHealthError(platform, problem, error instanceof Error ? error.message : String(error));
+    const health = await recordHealthError(platform, problem, error instanceof Error ? error.message : String(error));
+    // Docker builds only: a check that now waits for its owner (see dockerNotify.ts).
+    if (activeProblem(health)) this.notifyNeedsUser(platform, problem);
   },
 
   async showProblemBadge() {
     await setActionBadgeBackgroundColor(PROBLEM_BADGE_COLOR);
     await this.setBadgeText("!");
+  },
+
+  // Docker builds only (see dockerNotify.ts): a store now waits for its owner.
+  // The notifier throttles repeats of the same store and reason, not this.
+  notifyNeedsUser(platform: Platforms, reason: string) {
+    dockerNotify({type: "needs_user", store: platform, message: reason});
   },
 
   // The toolbar badge after a run, and after a claim that lands once its run
@@ -1042,6 +1057,9 @@ export const background = {
     } else if (request.action === "indieGalaClaimResult") {
       const report = parseClaimReport(request.data?.outcome);
       if (report) await this.recordIndieGalaClaimReport(report, sender?.url);
+      // Docker builds only (see dockerNotify.ts): a new game, not one the
+      // account already had.
+      if (report === "claimed") void notifyClaimed(Platforms.IndieGala, sender?.url);
     } else if (request.action === "steamAddFreeLicense") {
       const subId = Number(request.data?.subId);
       const tabId = sender?.tab?.id;
@@ -1073,6 +1091,9 @@ export const background = {
       if (request.data?.problem === undefined) {
         await recordHealthOk(platform, new Date(), "claim");
         await logActivity(`${platform} claim ${page}: OK${note ? ` (${note})` : ""}`);
+        // Docker builds only (see dockerNotify.ts). Epic reports its claims
+        // through epicClaimed instead, so one game is announced once.
+        if (platform !== Platforms.Epic) void notifyClaimed(platform, sender?.url);
         return;
       }
       const problem = parseHealthProblem(request.data.problem);
@@ -1083,7 +1104,11 @@ export const background = {
       // At once, over the run's "…": a claim that needs the user shouldn't
       // wait for the run to end. Only what the popup shows: a "can't reach"
       // waits a day (see activeProblem).
-      if (activeProblem(health)) await this.showProblemBadge();
+      if (activeProblem(health)) {
+        await this.showProblemBadge();
+        // Docker builds only (see dockerNotify.ts).
+        this.notifyNeedsUser(platform, problem);
+      }
     } else if (request.action === "bringTabToFront") {
       const tab = sender?.tab;
       if (tab?.id != null) await this.bringTabToFront(tab.id, tab.windowId);
@@ -1095,6 +1120,8 @@ export const background = {
       await updateStorageItem<ClaimAttempts>("epicClaimAttempts", (attempts) => attempts && forgetEpicClaimAttempt(attempts, sender?.url));
       await logActivity(`${Platforms.Epic} claim ${pageAddress(sender?.url)}: signed out, so not claimed`);
       await this.showProblemBadge();
+      // Docker builds only (see dockerNotify.ts).
+      this.notifyNeedsUser(Platforms.Epic, "signed out");
     } else if (request.action === "epicClaimUnavailable") {
       // A claim tab found Epic's region gate (see epicPageState.ts); the game
       // comes from the tab's own address, not the message.
@@ -1110,7 +1137,11 @@ export const background = {
       // A claim tab confirmed its game, claimed or already in the library;
       // the game comes from the tab's own address, as above.
       const key = sender?.url ? epicProductKey(sender.url) : null;
-      if (key) await this.addEpicProductKey(EPIC_CLAIMED_KEY, key);
+      if (key) {
+        await this.addEpicProductKey(EPIC_CLAIMED_KEY, key);
+        // Docker builds only (see dockerNotify.ts).
+        void notifyClaimed(Platforms.Epic, sender?.url);
+      }
     } else if (request.action === "pendingRedemption") {
       return await this.changePendingRedemptions(request.data);
     } else if (request.action === "wheelSignedOut") {
@@ -1118,6 +1149,8 @@ export const background = {
       // sees the session again (see checkIndieGalaWheel).
       await setStorageItem("indieGalaWheelLastCheck", null);
       await recordLoginState(Platforms.IndieGala, false);
+      // Docker builds only (see dockerNotify.ts).
+      this.notifyNeedsUser(Platforms.IndieGala, "signed out");
     } else if (request.action === "wheelSpun") {
       const outcome = await collectWonSteamKeys(String(request.data?.label ?? ""), this.keyFlowDeps());
       if (outcome === "pending") await this.showProblemBadge();
@@ -1751,6 +1784,8 @@ export const background = {
       await updateStorageItem<ClaimAttempts>(INDIEGALA_CLAIM_ATTEMPTS_KEY, () => ({}));
       await logActivity(`${Platforms.IndieGala} claim ${page}: signed out, so not claimed`);
       await this.showProblemBadge();
+      // Docker builds only (see dockerNotify.ts).
+      this.notifyNeedsUser(Platforms.IndieGala, "signed out");
       return;
     }
     const reason = report === "unreadable" ? "failed, the page lacked what the claim needs" : report;
@@ -1836,6 +1871,8 @@ export const background = {
       await setStorageItem(PRIME_MEMBERSHIP_KEY, null);
       // Listed as the other stores' are, so list-only mode shows what's free.
       await setStorageItem("primeGamingGames", onLunaSiteOffers(lookup.offers, lunaOrigin).map((offer) => offer.game));
+      // Docker builds only (see dockerNotify.ts).
+      this.notifyNeedsUser(Platforms.PrimeGaming, "signed out");
       // An explicit user action still gets the page's own verdict below: the
       // worker's cookie jar can differ from the tabs' (e.g. first-party
       // isolation), and this way that never locks Prime Gaming out for good.
