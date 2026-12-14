@@ -167,7 +167,7 @@ import {
   recordHealthOk,
 } from "@/entrypoints/utils/health.ts";
 import {logActivity, logError, pageAddress} from "@/entrypoints/utils/activityLog.ts";
-import {dockerNotify, notifyClaimed} from "@/entrypoints/utils/dockerNotify.ts";
+import {dockerNotify, isDockerBuild, notifyClaimed} from "@/entrypoints/utils/dockerNotify.ts";
 import {scrubText} from "@/entrypoints/utils/diagnosticText.ts";
 import {t} from "@/entrypoints/utils/i18n.ts";
 import {markWhatsNewSeen} from "@/entrypoints/utils/whatsNew.ts";
@@ -273,6 +273,10 @@ export const background = {
     // Docker builds only (see dockerNotify.ts): the container's log says which
     // version is up.
     dockerNotify({type: "started", message: `Free Game Claimer ${extensionVersion()}`});
+
+    // Docker builds only (see dockerNotify.ts): a run the previous worker never
+    // finished would keep the popup disabled (see clearStoppedRun).
+    await this.clearStoppedRun();
 
     browser.runtime.onStartup.addListener(() => this.handleStartup());
 
@@ -482,6 +486,29 @@ export const background = {
       await browser.alarms.create(ALARM_NAME, hasClaimHour
           ? { when: nextHourStart(new Date()).getTime(), periodInMinutes: minutes }
           : { periodInMinutes: minutes });
+    }
+  },
+
+  // Docker builds only (see dockerNotify.ts): the container restarts Chromium
+  // whenever its last window closes (docker/entrypoint.sh), and a run that ends
+  // that way never reaches getFreeGamesList's finally. What it left stored then
+  // reads as a run still going — the popup's "Claiming 2 of 5" with every
+  // button disabled — until the next run, 12 hours away. Whatever this worker
+  // finds stored belongs to a run that is over: isRunInProgress lives in the
+  // worker (see the note on it). The badge is the run's own "…", and what it
+  // shows instead is what a run's end shows (see showRunResult).
+  // Never throws: start-up goes on without it.
+  async clearStoppedRun() {
+    if (!isDockerBuild) return;
+    try {
+      if (await getStorageItem<unknown>("isClaiming") !== true) return;
+      await setStorageItem("isClaiming", false);
+      await setStorageItem(CLAIM_PROGRESS_KEY, null);
+      await this.showRunResult();
+      await logActivity("cleared an \"in progress\" left behind by a stopped worker");
+    } catch (e) {
+      console.error("clearStoppedRun failed:", e);
+      await logError("clearStoppedRun", e);
     }
   },
 

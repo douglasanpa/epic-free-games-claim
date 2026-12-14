@@ -23,6 +23,7 @@ import { storage } from '#imports';
 import { LAST_CHECK_AT_KEY } from '../utils/newGames';
 import { CLAIM_PROGRESS_KEY } from '../utils/claimProgress';
 import { notifyClaimed } from '../utils/dockerNotify';
+import { runResultBadge } from '../utils/runResult';
 
 // Passthrough spies: only the recheckLogins suite swaps in answers.
 vi.mock('../utils/gogGiveaway', async (importOriginal) => {
@@ -33,11 +34,21 @@ vi.mock('../utils/indieGalaGiveaway', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/indieGalaGiveaway')>();
   return { ...actual, fetchFreebiesPage: vi.fn(actual.fetchFreebiesPage) };
 });
+// What the Docker build alone does (isDockerBuild) can't be reached in a test
+// build, so the same mock hands out a switch for it.
+const dockerBuild = vi.hoisted(() => ({ on: false }));
 // Passthrough spy: the claim-notice test below reads it (dockerNotify does
 // nothing outside the Docker build, so this is the only way to see the call).
 vi.mock('../utils/dockerNotify', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/dockerNotify')>();
-  return { ...actual, notifyClaimed: vi.fn(actual.notifyClaimed) };
+  return {
+    ...actual,
+    notifyClaimed: vi.fn(actual.notifyClaimed),
+    // Read at each use, so a test can turn the Docker build on.
+    get isDockerBuild() {
+      return dockerBuild.on;
+    },
+  };
 });
 
 // fake-browser implements neither `permissions` nor `scripting`. Every optional
@@ -4470,6 +4481,96 @@ describe('overlapping runs', () => {
     await runner.handleMessage({ target: 'background', action: 'retryEpicClaim' });
 
     expect(runs).toEqual(['epic']);
+  });
+});
+
+// A run the browser outlived leaves its "in progress" stored (isClaiming and
+// the claim tab count), and the popup keeps every button disabled until the
+// next run. In the Docker build, where Chromium comes back on its own, a new
+// worker clears it; the store build reads the flag as it always did.
+describe('a run left behind by a stopped worker', () => {
+  beforeEach(() => {
+    fakeBrowser.reset();
+    vi.spyOn(fakeBrowser.action, 'setBadgeText').mockResolvedValue(undefined as never);
+    vi.spyOn(fakeBrowser.action, 'setBadgeBackgroundColor').mockResolvedValue(undefined as never);
+    // The Docker build's start-up notice goes to the notifier beside it.
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    // fake-browser implements neither permissions event, and a start listens on both.
+    vi.spyOn(fakeBrowser.permissions.onAdded, 'addListener').mockReturnValue(undefined as never);
+    vi.spyOn(fakeBrowser.permissions.onRemoved, 'addListener').mockReturnValue(undefined as never);
+    // fakeBrowser.reset() leaves these spies' calls behind, and one test below
+    // asserts the store build writes no badge at all.
+    vi.mocked(fakeBrowser.action.setBadgeText).mockClear();
+    vi.mocked(fakeBrowser.action.setBadgeBackgroundColor).mockClear();
+  });
+
+  afterEach(() => {
+    dockerBuild.on = false;
+    vi.unstubAllGlobals();
+  });
+
+  // "Claiming 1 of 6", as the popup showed it after Chromium closed mid-run.
+  async function stoppedRun() {
+    await setStorageItem('isClaiming', true);
+    await setStorageItem(CLAIM_PROGRESS_KEY, { current: 1, total: 6 });
+  }
+
+  function newWorker() {
+    const runner = Object.create(background);
+    runner.isRunInProgress = false;
+    return runner;
+  }
+
+  const cleanupLog = async () => (await readActivityLog())
+      .filter((entry) => entry.text.includes('left behind by a stopped worker'));
+
+  it('clears the stored "in progress" in the Docker build', async () => {
+    dockerBuild.on = true;
+    await stoppedRun();
+
+    await newWorker().main();
+
+    expect(await getStorageItem('isClaiming')).toBe(false);
+    expect(await getStorageItem(CLAIM_PROGRESS_KEY)).toBeNull();
+  });
+
+  // What the dead run left on the toolbar ("…") reads as a run still going, so
+  // the badge becomes what a run's end shows from storage.
+  it('replaces the badge the stopped run left with a run result', async () => {
+    dockerBuild.on = true;
+    await stoppedRun();
+    const runner = newWorker();
+
+    await runner.main();
+
+    const badge = runResultBadge(await runner.readRunResult());
+    expect(fakeBrowser.action.setBadgeText).toHaveBeenLastCalledWith({ text: badge.text });
+    expect(badge.text).not.toBe('…');
+    expect(fakeBrowser.action.setBadgeBackgroundColor).toHaveBeenLastCalledWith({ color: badge.color });
+  });
+
+  it('says so once in the activity log', async () => {
+    dockerBuild.on = true;
+    await stoppedRun();
+    const runner = newWorker();
+
+    await runner.main();
+    // Nothing left for a second start to clear.
+    await runner.main();
+
+    expect(await cleanupLog()).toHaveLength(1);
+  });
+
+  it('leaves the stored "in progress" alone in the store build', async () => {
+    await stoppedRun();
+    const runner = newWorker();
+
+    await runner.main();
+
+    expect(await getStorageItem('isClaiming')).toBe(true);
+    expect(await getStorageItem(CLAIM_PROGRESS_KEY)).toEqual({ current: 1, total: 6 });
+    expect(fakeBrowser.action.setBadgeText).not.toHaveBeenCalled();
+    expect(await cleanupLog()).toEqual([]);
   });
 });
 
