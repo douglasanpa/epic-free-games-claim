@@ -17,22 +17,35 @@ http://host:6080   noVNC, the way in
 From the repository root:
 
 ```bash
-mkdir -p data && sudo chown -R 1000:1000 data   # the container's user is uid 1000
+mkdir -p data && sudo chown -R 1000:1000 data && sudo chmod 700 data   # the container's user is uid 1000
 docker build -f docker/Dockerfile -t free-game-claimer .
 docker run -d --name free-game-claimer \
   -p 6080:6080 \
   -e VNC_PASSWORD='choose-one' \
   -e TZ='America/Sao_Paulo' \
   --shm-size 1g --memory 1500m \
+  --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 1024 \
+  --stop-timeout 30 \
   --restart unless-stopped \
   -v "$PWD/data:/data" \
   free-game-claimer
 ```
 
+`--stop-timeout 30` (compose: `stop_grace_period: 30s`) gives the entrypoint time
+to close Chromium calmly, so it writes its cookies back; Docker's 10 s default
+would kill it mid-write and cost the store session.
+
+The container **does not start without `VNC_PASSWORD`**, and refuses the
+example's `change-me`: an open or publicly known password over noVNC is an open
+door to the store accounts. `VNC_ALLOW_NO_PASSWORD=1` runs it without a password
+anyway, with a warning in the log, for a machine only you can reach.
+
 Or with compose: `cp compose.example.yml docker-compose.yml` next to it, change
 `VNC_PASSWORD`, then `docker compose up -d --build`. The image is built from the
 repository root, and the profile lands in `./data` beside the compose file
 (`docker/data` for `docker compose -f docker/compose.example.yml up -d --build`).
+The example value in it (`change-me`) is refused on purpose: nothing starts until
+you set one of your own.
 
 On a Raspberry Pi 4 (arm64): `docker buildx build --platform linux/arm64 -f docker/Dockerfile -t free-game-claimer .`
 
@@ -87,6 +100,30 @@ The webhook receives:
  "text": "claimed: Epic: Some Game", "at": "2026-01-01T10:00:00Z"}
 ```
 
+The notifier takes only `POST /event` with `Content-Type: application/json`
+(with or without `; charset=…`); anything else is answered `415` and dropped. A
+`text/plain` or form POST can be sent from any page the browser has open without
+a preflight, so requiring JSON is what keeps a store's page, or an ad inside it,
+from forging a `claimed`. The extension sends JSON, and a page cannot send that
+to this notifier without a preflight, which it never answers.
+
+## When something the browser needs dies
+
+The entrypoint runs the display (Xvfb), the VNC server, noVNC and the notifier
+beside Chromium, and watches all of them. If one of them goes, the log names it
+and its exit code, Chromium is closed calmly so the profile is saved, and the
+container **exits with a non-zero code**. Nothing inside can bring a helper back,
+so `restart: unless-stopped` (in every example here) starts the whole stack
+again within seconds. Chromium itself is the exception: it keeps its own restart
+loop and the container stays up.
+
+```
+[..] error: x11vnc (pid 42) exited with code 0: the browser cannot work without it, so the container is restarting
+[..] stopping
+[..] closing Chromium so the profile is saved
+[..] stopped
+```
+
 ## Updating
 
 ```bash
@@ -102,6 +139,9 @@ same as a store update.
 
 | Symptom | What to do |
 |---|---|
+| `VNC_PASSWORD is empty, so this desktop would have no password` and the container stops | Set `VNC_PASSWORD`, or `VNC_ALLOW_NO_PASSWORD=1` for a machine only you can reach. The same happens for the example's `change-me` |
+| `error: x11vnc (pid …) exited` and the container restarts | Expected: a helper can't be restarted from inside, so the container asks to be built again (see above). If it repeats, `docker logs` has the helper's own reason |
+| A `415` in the notifier's log | Something that is not the extension posted to it, and it was dropped: only `application/json` is relayed |
 | `Chromium could not use its sandbox` in the log | Expected in a default container: it restarts with `--no-sandbox`. Set `CHROMIUM_NO_SANDBOX=1` to skip the attempt, `0` to forbid it |
 | The log repeats `Chromium exited after 0s` | Read `/data/chromium.log` (`docker exec … head -50 /data/chromium.log`) |
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
@@ -115,9 +155,23 @@ same as a store update.
   it is anywhere else. Never on the internet.
 - **The VNC password is 8 characters at most** (the VNC protocol's limit); the
   rest is ignored.
-- Chromium runs with `--no-sandbox` in a default container, because its sandbox
-  needs `CAP_SYS_ADMIN` to make its namespaces. That is the usual bargain for a
-  browser in Docker, and this one only visits the stores.
+- Chromium runs with `--no-sandbox` in a default container. What stops its
+  sandbox is Docker's default seccomp profile, which refuses the `clone` and
+  `unshare` calls that make its user namespace (it is not a missing
+  `CAP_SYS_ADMIN`: the examples here drop every capability and the fallback is
+  the same). That is the usual bargain for a browser in Docker, and this one only
+  visits the stores.
+- A seccomp profile of your own, the way Chromium is normally run sandboxed in
+  Docker, is **not** included: it is untested here, on a Raspberry Pi. If you want
+  it, take the `chrome.json` profile that circulates for exactly this (`unshare`,
+  `clone` and `setns` allowed), pass it as
+  `--security-opt seccomp=./seccomp-chromium.json` (compose:
+  `security_opt: [seccomp=./seccomp-chromium.json]`), and set
+  `CHROMIUM_NO_SANDBOX=0` so a profile that does not work says so in the log
+  instead of quietly falling back. The kernel also needs unprivileged user
+  namespaces (`sysctl user.max_user_namespaces`, above 0 on Raspberry Pi OS by
+  default). Do not reach for `--cap-add=SYS_ADMIN` instead: it buys the sandbox
+  with a container that is much easier to escape.
 - One browser, one profile: run one container per account.
 - About 300 MB of RAM with the popup and a welcome page open, more with a store
   page loaded; `mem_limit: 1500m` and `shm_size: 1gb` in `compose.example.yml`
