@@ -111,22 +111,34 @@ start_window_manager() {
 
 start_vnc() {
   local auth=()
-  if [ -n "${VNC_PASSWORD:-}" ]; then
-    if [ "${#VNC_PASSWORD}" -gt 8 ]; then
-      log "note: VNC uses only the first 8 characters of VNC_PASSWORD"
+  local password="${VNC_PASSWORD:-}"
+  # The example's password is in the README for everyone to read: refusing it
+  # is the only way it can't end up guarding someone's signed-in stores.
+  if [ "$password" = "change-me" ]; then
+    die "VNC_PASSWORD is the example's 'change-me', which anyone can read: set a password of your own (docker/README.md)"
+  fi
+  if [ -z "$password" ]; then
+    if [ "${VNC_ALLOW_NO_PASSWORD:-}" != "1" ]; then
+      die "VNC_PASSWORD is empty, so this desktop would have no password: anyone who reaches port $NOVNC_PORT would get the store accounts. Set VNC_PASSWORD, or VNC_ALLOW_NO_PASSWORD=1 to run an open desktop on a network you trust (docker/README.md)"
     fi
-    # The VNC protocol's own obfuscated form, in the container's /tmp.
-    if ! x11vnc -storepasswd "$VNC_PASSWORD" /tmp/x11vnc.pass >/dev/null 2>&1; then
-      die "could not store VNC_PASSWORD"
-    fi
-    auth=(-rfbauth /tmp/x11vnc.pass)
-  else
     log "================================================================"
     log " WARNING: VNC_PASSWORD is empty, so this desktop has NO password."
     log " Anyone who can reach port $NOVNC_PORT gets your store accounts."
-    log " Set VNC_PASSWORD and restart, and publish the port on your LAN"
-    log " or VPN only."
+    log " Set VNC_PASSWORD and drop VNC_ALLOW_NO_PASSWORD, and publish the"
+    log " port on your LAN or VPN only."
     log "================================================================"
+  else
+    if [ "${#password}" -gt 8 ]; then
+      log "note: VNC uses only the first 8 characters of VNC_PASSWORD"
+    fi
+    # The VNC protocol's own obfuscated form, in the container's /tmp.
+    if ! x11vnc -storepasswd "$password" /tmp/x11vnc.pass >/dev/null 2>&1; then
+      die "could not store VNC_PASSWORD"
+    fi
+    auth=(-rfbauth /tmp/x11vnc.pass)
+    # Nothing started from here on has any use for the secret in its
+    # environment (and the browser is started without it besides).
+    unset VNC_PASSWORD
   fi
   # -localhost: the VNC port itself stays closed; noVNC/websockify is the way in.
   x11vnc -display "$DISPLAY" -localhost -forever -shared -rfbport "$VNC_PORT" \
