@@ -33,6 +33,9 @@ PORT = int(os.environ.get("NOTIFY_PORT", "8765"))
 # every run. Same store and reason are quiet for this long.
 NEEDS_USER_REPEAT_SECONDS = 6 * 60 * 60
 
+# Telegram's own limit for one message, less room for the ellipsis.
+TELEGRAM_MAX_CHARS = 4000
+
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 WEBHOOK_URL = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
@@ -78,7 +81,9 @@ def one_line(text, limit=400):
 
 
 def describe(event):
-    """The event as one sentence: 'claimed: Epic: Some Game'."""
+    """The event as one sentence: 'claimed: Epic: Some Game'. Every part goes
+    through one_line: a store or a title is a store's own text, and one with a
+    newline in it would forge lines in `docker logs`."""
     kind = event.get("type", "event")
     label = {
         "started": "started",
@@ -86,13 +91,7 @@ def describe(event):
         "needs_user": "needs you",
         "run_finished": "run finished",
     }.get(kind, kind)
-    parts = []
-    if event.get("store"):
-        parts.append(str(event["store"]))
-    if event.get("title"):
-        parts.append(str(event["title"]))
-    if event.get("message"):
-        parts.append(str(event["message"]))
+    parts = [one_line(event[key]) for key in ("store", "title", "message") if event.get(key)]
     return f"{label}: {': '.join(parts)}" if parts else label
 
 
@@ -124,6 +123,10 @@ def describe_error(error):
 
 def send_telegram(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    # Telegram answers 400 to anything longer than 4096 characters; a run's
+    # summary with every store in it can reach that.
+    if len(text) > TELEGRAM_MAX_CHARS:
+        text = text[: TELEGRAM_MAX_CHARS - 1] + "\u2026"
     body = json.dumps({
         "chat_id": TELEGRAM_CHAT_ID,
         "text": text,
