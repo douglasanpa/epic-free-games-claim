@@ -3,3 +3,9 @@
 
 # The container's scripts run on Linux: a CRLF here breaks them.
 *.sh text eol=lf
+
+# Linux reads these two as well, and a Windows clone with autocrlf would hand
+# them CRLF: the Dockerfile's shell lines then end in a stray \r, and Python's
+# own line handling is the only reason the notifier still runs.
+docker/Dockerfile text eol=lf
+*.py text eol=lf
