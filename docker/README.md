@@ -51,9 +51,8 @@ On a Raspberry Pi 4 (arm64): `docker buildx build --platform linux/arm64 -f dock
 
 ## First run
 
-1. Open `http://<host>:6080/` and log in with `VNC_PASSWORD`. The browser opens
-   the extension's popup for you; if it isn't there, click the puzzle icon in the
-   toolbar and pin Free Game Claimer.
+1. Open `http://<host>:6080/` and log in with `VNC_PASSWORD`. Every time the
+   browser starts, the extension's popup opens as a tab of its own (see below).
 2. In the popup, switch on the stores you use and set the schedule. Every store's
    site access is already granted in this build, so nothing asks for permission
    over VNC. Only the toggles are yours to flip.
@@ -66,6 +65,23 @@ On a Raspberry Pi 4 (arm64): `docker buildx build --platform linux/arm64 -f dock
 A captcha, an age gate or a Cloudflare check waits for you. The tab is brought to
 the front, the extension's badge turns to "!", and this container's notifier tells
 you if you configured it (below). Solve it in that tab and the claim carries on.
+
+## Keep the Free Game Claimer tab open
+
+The browser opens the extension's popup (`chrome-extension://<id>/popup.html`) as
+one of its tabs on every start, and that tab is its home: it is the one the
+extension never closes. Claim tabs are opened in the window that has the focus and
+each one closes itself at the end, so without this tab the last claim of a run
+would leave its window empty, Chromium would exit when its last window closes, and
+the run would stop right there (`claimed: …` and then a restart, on a Raspberry
+Pi).
+
+Leave that tab open. Closing the browser's last tab ends Chromium the same way —
+the log then says `Chromium exited after Ns (code 0): most likely its last window
+was closed` — and the entrypoint starts it again 5 s later, with the popup tab
+back. A claim run that was going does **not** resume: it continues at the next
+scheduled time, or at once with **Claim now** in the popup. The next run is not
+blocked by the interrupted one.
 
 ## Notifications (optional)
 
@@ -144,6 +160,7 @@ same as a store update.
 | A `415` in the notifier's log | Something that is not the extension posted to it, and it was dropped: only `application/json` is relayed |
 | `Chromium could not use its sandbox` in the log | Expected in a default container: it restarts with `--no-sandbox`. Set `CHROMIUM_NO_SANDBOX=1` to skip the attempt, `0` to forbid it |
 | The log repeats `Chromium exited after 0s` | Read `/data/chromium.log` (`docker exec … head -50 /data/chromium.log`) |
+| `code 0 after …: most likely its last window was closed` and the run stopped halfway | The Free Game Claimer tab was closed. Leave it open: the run in progress ends with the browser and continues at the next scheduled time or with **Claim now** |
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
