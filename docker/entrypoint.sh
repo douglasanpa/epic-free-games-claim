@@ -84,12 +84,18 @@ trap shutdown SIGTERM SIGINT
 
 start_display() {
   local number="${DISPLAY#:}"
+  # This container owns the display. A lock and a socket left in its writable
+  # layer by the previous run (a restart after a kill, or Xvfb cut off before
+  # it cleaned up) make Xvfb refuse to start ("Server is already active") when
+  # the old pid is taken by another process, and the socket would pass the
+  # wait below as if the new server were up.
+  rm -f "/tmp/.X${number}-lock" "/tmp/.X11-unix/X${number}"
   log "Xvfb on $DISPLAY, ${WIDTH}x${HEIGHT}x${DEPTH}"
   Xvfb "$DISPLAY" -screen 0 "${WIDTH}x${HEIGHT}x${DEPTH}" -nolisten tcp +extension RANDR &
   XVFB_PID=$!
   for _ in $(seq 1 50); do
-    [ -e "/tmp/.X11-unix/X$number" ] && return 0
     kill -0 "$XVFB_PID" 2>/dev/null || die "Xvfb exited (see the log above)"
+    [ -e "/tmp/.X11-unix/X$number" ] && return 0
     sleep 0.2
   done
   die "Xvfb did not come up on $DISPLAY"

@@ -74,9 +74,11 @@ USER fgc
 WORKDIR /home/fgc
 
 # noVNC answers and the browser is alive: one without the other is a container
-# that can't claim anything.
+# that can't claim anything. The bracket keeps pgrep from matching the shell
+# that runs this very command line (whose text contains the pattern), which
+# would make the browser half of the check always pass.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD curl -fsS -o /dev/null http://127.0.0.1:6080/vnc.html \
-   && pgrep -f 'chromium.*--load-extension' > /dev/null || exit 1
+   && pgrep -f '[c]hromium.*--load-extension' > /dev/null || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/fgc-entrypoint.sh"]
