@@ -33,6 +33,10 @@ services:
       # TELEGRAM_BOT_TOKEN: "123456:abc..."
       # TELEGRAM_CHAT_ID: "-1001234567890"
       # NOTIFY_WEBHOOK_URL: "https://example.com/epic-free-games"
+      # Which event types go to Telegram and the webhook (`docker logs` always
+      # gets all of them). Default: claimed,needs_user. "started" and
+      # "run_finished" are chatty; add them, or use "all", only if you want them.
+      # NOTIFY_EVENTS: "claimed,needs_user"
       # The virtual screen (the default is a 1366x768 desktop):
       # WIDTH: "1366"
       # HEIGHT: "768"

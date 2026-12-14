@@ -9,8 +9,11 @@ http://127.0.0.1:8765/event (see wxt-dev-wxt/entrypoints/utils/dockerNotify.ts):
 
 Every event becomes one line on stdout (so `docker logs` shows it). When
 TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set, it is also sent to Telegram;
-when NOTIFY_WEBHOOK_URL is set, the JSON is POSTed there. Nothing else leaves
-the container, and no secret is ever printed.
+when NOTIFY_WEBHOOK_URL is set, the JSON is POSTed there. Only the types in
+NOTIFY_EVENTS (default "claimed,needs_user") are relayed: `started` fires every
+time the browser wakes the extension's background, and `run_finished` after
+every run, which is too chatty for a phone. Nothing else leaves the container,
+and no secret is ever printed.
 
 Standard library only: python3 is all the image installs for this.
 """
@@ -35,6 +38,24 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 WEBHOOK_URL = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
 
 EVENT_TYPES = ("started", "claimed", "needs_user", "run_finished")
+
+# The types that go to Telegram and the webhook (stdout gets them all).
+DEFAULT_NOTIFY_EVENTS = "claimed,needs_user"
+
+
+def parse_notify_events(raw):
+    """'claimed, needs_user' -> {'claimed', 'needs_user'}; 'all' or '*' is every
+    type. Blank means the default."""
+    names = [name.strip().lower() for name in (raw or "").split(",")]
+    names = [name for name in names if name]
+    if not names:
+        names = DEFAULT_NOTIFY_EVENTS.split(",")
+    if "all" in names or "*" in names:
+        return set(EVENT_TYPES)
+    return set(names)
+
+
+RELAYED_EVENTS = parse_notify_events(os.environ.get("NOTIFY_EVENTS"))
 
 # (store, reason) -> time.monotonic() of the last one sent. Lost on restart,
 # which at worst repeats one notice.
@@ -135,6 +156,8 @@ def notify(event):
         log(f"[{now_iso()}] (skipped, said within the last 6 h) {text}")
         return
     log(f"[{now_iso()}] {text}")
+    if event.get("type") not in RELAYED_EVENTS:
+        return
     payload = dict(event, text=text, at=now_iso())
     if TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
         threading.Thread(target=send_telegram, args=(text,), daemon=True).start()
@@ -191,8 +214,14 @@ def main():
         quiet.append("Telegram")
     if not WEBHOOK_URL:
         quiet.append("webhook")
+    relayed = [kind for kind in EVENT_TYPES if kind in RELAYED_EVENTS]
+    unknown = sorted(RELAYED_EVENTS - set(EVENT_TYPES))
     log(f"notifier listening on http://{HOST}:{PORT}/event"
         + (f" (no {' or '.join(quiet)} configured, stdout only)" if quiet else ""))
+    log("relayed to Telegram/webhook: " + (", ".join(relayed) or "nothing")
+        + " (NOTIFY_EVENTS); every event goes to the log")
+    if unknown:
+        log(f"NOTIFY_EVENTS: unknown type(s) ignored: {', '.join(unknown)}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 

@@ -64,13 +64,19 @@ relays it if you ask it to:
 |---|---|
 | `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` | Sends each event to that Telegram chat |
 | `NOTIFY_WEBHOOK_URL` | POSTs the event's JSON to that address |
+| `NOTIFY_EVENTS` | Comma-separated event types sent to Telegram and the webhook. Default `claimed,needs_user`; `all` sends every type |
 | `NOTIFY_PORT` | The notifier's port (default 8765, loopback only) |
 
 Events: `started` (with the version), `claimed` (store and game), `needs_user`
 (signed out, captcha, a store that changed, a code to redeem by hand) and
 `run_finished` (each run's summary). A "needs you" for the same store and reason
 is repeated at most every 6 hours. With no variables set everything still lands in
-`docker logs free-game-claimer`. The claimed-game events come from the background
+`docker logs free-game-claimer`: the log always gets **every** event, whatever
+`NOTIFY_EVENTS` says. Only the types in `NOTIFY_EVENTS` are relayed, and by default
+that leaves out `started` (the extension's background fires it every time the
+browser wakes it, which is many times a day) and `run_finished` (one per run). Add
+them, e.g. `NOTIFY_EVENTS=claimed,needs_user,run_finished`, if you want them on
+your phone. The claimed-game events come from the background
 page, which confirms Epic's, Steam's and IndieGala's claims; GOG's giveaway and
 Prime Gaming's offers are counted in the run's summary instead.
 
