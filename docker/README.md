@@ -122,9 +122,8 @@ same as a store update.
 - About 300 MB of RAM with the popup and a welcome page open, more with a store
   page loaded; `mem_limit: 1500m` and `shm_size: 1gb` in `compose.example.yml`
   leave room for that. The image itself is 1.6 GB.
-- Built and tested on `linux/amd64`. `linux/arm64` (a Raspberry Pi 4) uses the
-  same base images and packages, but was not built here: there was no arm64
-  emulator on the machine, so
+- Built and tested on `linux/amd64`, and built and run on a Raspberry Pi 4 (`linux/arm64`,
+  Debian trixie; the build takes about 7 minutes and the image is about 1.65 GB).
+  The arm64 image comes from the same base images and packages:
   `docker buildx build --platform linux/arm64 -f docker/Dockerfile -t free-game-claimer .`
-  is untried.
 - There is no published image: build it yourself, on the machine that runs it.
