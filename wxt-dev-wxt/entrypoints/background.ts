@@ -274,10 +274,6 @@ export const background = {
     // version is up.
     dockerNotify({type: "started", message: `Free Game Claimer ${extensionVersion()}`});
 
-    // Docker builds only (see dockerNotify.ts): a run the previous worker never
-    // finished would keep the popup disabled (see clearStoppedRun).
-    await this.clearStoppedRun();
-
     browser.runtime.onStartup.addListener(() => this.handleStartup());
 
     browser.runtime.onMessage.addListener((request: MessageRequest, sender: Browser.runtime.MessageSender) =>
@@ -311,6 +307,12 @@ export const background = {
     // re-syncs. Started before the alarm setup so a claim run, which waits for
     // it (see runFreeGamesChecks), can't get ahead of it.
     const contentScriptsSynced = this.syncContentScripts();
+
+    // Docker builds only (see dockerNotify.ts): a run the previous worker never
+    // finished would keep the popup disabled (see clearStoppedRun). Only after
+    // the listeners above: an MV3 worker has to register them before its first
+    // await, or it misses the event that woke it.
+    if (isDockerBuild) await this.clearStoppedRun();
 
     // Initialize alarms on startup
     await this.initializeAlarms();
@@ -502,6 +504,9 @@ export const background = {
     if (!isDockerBuild) return;
     try {
       if (await getStorageItem<unknown>("isClaiming") !== true) return;
+      // A run the event that woke this worker started meanwhile (an alarm,
+      // "Claim now") owns the record now.
+      if (this.isRunInProgress) return;
       await setStorageItem("isClaiming", false);
       await setStorageItem(CLAIM_PROGRESS_KEY, null);
       await this.showRunResult();
