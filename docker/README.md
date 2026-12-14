@@ -29,9 +29,10 @@ docker run -d --name free-game-claimer \
   free-game-claimer
 ```
 
-Or with compose, from `docker/` (`compose.example.yml` builds from the same
-context): `cp compose.example.yml docker-compose.yml`, change `VNC_PASSWORD`, then
-`docker compose up -d --build`.
+Or with compose: `cp compose.example.yml docker-compose.yml` next to it, change
+`VNC_PASSWORD`, then `docker compose up -d --build`. The image is built from the
+repository root, and the profile lands in `./data` beside the compose file
+(`docker/data` for `docker compose -f docker/compose.example.yml up -d --build`).
 
 On a Raspberry Pi 4 (arm64): `docker buildx build --platform linux/arm64 -f docker/Dockerfile -t free-game-claimer .`
 
@@ -112,7 +113,12 @@ same as a store update.
   needs `CAP_SYS_ADMIN` to make its namespaces. That is the usual bargain for a
   browser in Docker, and this one only visits the stores.
 - One browser, one profile: run one container per account.
-- Roughly 700 MB to 1 GB of RAM with a store page open; `mem_limit: 1500m` and
-  `shm_size: 1gb` in `compose.example.yml` are sized for that.
-- The image is `linux/amd64` and `linux/arm64` (build one per platform; there is
-  no multi-arch tag to pull).
+- About 300 MB of RAM with the popup and a welcome page open, more with a store
+  page loaded; `mem_limit: 1500m` and `shm_size: 1gb` in `compose.example.yml`
+  leave room for that. The image itself is 1.6 GB.
+- Built and tested on `linux/amd64`. `linux/arm64` (a Raspberry Pi 4) uses the
+  same base images and packages, but was not built here: there was no arm64
+  emulator on the machine, so
+  `docker buildx build --platform linux/arm64 -f docker/Dockerfile -t free-game-claimer .`
+  is untried.
+- There is no published image: build it yourself, on the machine that runs it.
