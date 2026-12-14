@@ -45,6 +45,9 @@ OPENBOX_PID=""
 X11VNC_PID=""
 WEBSOCKIFY_PID=""
 NOTIFIER_PID=""
+# The pid wait_for_exit saw go; WATCHED_PIDS is the helpers it watches.
+WENT_PID=""
+WATCHED_PIDS=()
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"; }
 die() { log "error: $*"; exit 1; }
@@ -61,31 +64,37 @@ print(''.join(chr(ord('a') + int(digit, 16)) for digit in digest))
 PY
 }
 
+# Calm on purpose: the browser writes its cookies back before it goes, so the
+# owner's sessions survive the restart.
+close_chromium() {
+  [ -n "$CHROMIUM_PID" ] && kill -0 "$CHROMIUM_PID" 2>/dev/null || return 0
+  log "closing Chromium so the profile is saved"
+  kill -TERM "$CHROMIUM_PID" 2>/dev/null
+  for _ in $(seq 1 40); do
+    kill -0 "$CHROMIUM_PID" 2>/dev/null || return 0
+    sleep 0.5
+  done
+  if kill -0 "$CHROMIUM_PID" 2>/dev/null; then
+    log "Chromium did not close in 20 s; killing it"
+    kill -KILL "$CHROMIUM_PID" 2>/dev/null
+  fi
+}
+
+# The exit code is the container's: 0 for the stop signals, non-zero when
+# something it needs died, so `restart: unless-stopped` builds the stack again.
 shutdown() {
+  local code="${1:-0}"
   [ "$STOPPING" = "1" ] && return
   STOPPING=1
   log "stopping"
-  if [ -n "$CHROMIUM_PID" ] && kill -0 "$CHROMIUM_PID" 2>/dev/null; then
-    # Calm, so it writes its cookies back before it goes: the owner's
-    # sessions must survive the restart.
-    log "closing Chromium so the profile is saved"
-    kill -TERM "$CHROMIUM_PID" 2>/dev/null
-    for _ in $(seq 1 40); do
-      kill -0 "$CHROMIUM_PID" 2>/dev/null || break
-      sleep 0.5
-    done
-    if kill -0 "$CHROMIUM_PID" 2>/dev/null; then
-      log "Chromium did not close in 20 s; killing it"
-      kill -KILL "$CHROMIUM_PID" 2>/dev/null
-    fi
-  fi
+  close_chromium
   for pid in "$NOTIFIER_PID" "$WEBSOCKIFY_PID" "$X11VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
   done
   log "stopped"
-  exit 0
+  exit "$code"
 }
-trap shutdown SIGTERM SIGINT
+trap 'shutdown 0' SIGTERM SIGINT
 
 start_display() {
   local number="${DISPLAY#:}"
@@ -230,11 +239,39 @@ start_chromium() {
   CHROMIUM_PID=$!
 }
 
+# Which of the helpers the browser can't do without went: the display, the way
+# in to it, or the notifier that tells the owner what happened.
+helper_name() {
+  case "${1:-}" in
+    "$XVFB_PID") printf 'Xvfb' ;;
+    "$X11VNC_PID") printf 'x11vnc' ;;
+    "$WEBSOCKIFY_PID") printf 'websockify' ;;
+    "$NOTIFIER_PID") printf 'the notifier' ;;
+    *) printf 'a helper' ;;
+  esac
+}
+
+# Waits until the browser or one of the helpers goes, and names it in
+# WENT_PID. The helpers are watched beside the browser: a container without its
+# display, its VNC view or its notifier can't do its job, and nothing in here
+# can bring one back, so the loop closes the browser and exits instead (see
+# below). A SIGTERM interrupts this wait, as it interrupts `wait`.
+wait_for_exit() {
+  local gone=""
+  wait -n -p gone "$CHROMIUM_PID" "${WATCHED_PIDS[@]}"
+  local status=$?
+  WENT_PID="${gone:-$CHROMIUM_PID}"
+  return "$status"
+}
+
 start_display
 start_window_manager
 start_vnc
 start_novnc
 start_notifier
+
+# Everything the browser needs beside it, watched from here on (wait_for_exit).
+WATCHED_PIDS=("$XVFB_PID" "$X11VNC_PID" "$WEBSOCKIFY_PID" "$NOTIFIER_PID")
 
 mkdir -p "$PROFILE_DIR" || die "cannot use $DATA_DIR"
 clear_stale_locks
@@ -264,9 +301,17 @@ while [ "$STOPPING" = "0" ]; do
     fi
   fi
 
-  wait "$CHROMIUM_PID"
+  wait_for_exit
   code=$?
   [ "$STOPPING" = "1" ] && break
+  if [ "$WENT_PID" != "$CHROMIUM_PID" ]; then
+    # What the browser needs beside it is gone, and nothing here restarts it.
+    # The browser closes calmly, the same way a stop signal closes it, and the
+    # container exits non-zero so `restart: unless-stopped` builds the stack
+    # again (docker/README.md).
+    log "error: $(helper_name "$WENT_PID") (pid $WENT_PID) exited with code $code: the browser cannot work without it, so the container is restarting"
+    shutdown 1
+  fi
   lived=$((SECONDS - started))
   log "Chromium exited after ${lived}s (code $code); see $CHROMIUM_LOG"
 
