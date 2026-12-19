@@ -92,12 +92,20 @@ write_holder_page() {
       Leave this tab open. It holds the browser's window: a claim run in progress
       ends with the window, and nothing resumes it by itself.
     </p>
-    <p><a href="$popup_url">Open the extension's popup</a></p>
+    <p><a href="$popup_url" id="popup">Open the extension's popup</a></p>
     <p>
       The popup is this browser's second tab on every start, and its icon is in the
       toolbar. If the link above does nothing, paste <code>$popup_url</code> in the
       address bar.
     </p>
+    <script>
+      // A plain link from a file:// page is refused (Chromium lands on
+      // chrome-extension://invalid/); window.open from the click is not.
+      document.getElementById("popup").addEventListener("click", (event) => {
+        event.preventDefault();
+        window.open("$popup_url", "_blank");
+      });
+    </script>
   </body>
 </html>
 HTML
@@ -375,22 +383,27 @@ WATCHED_PIDS=("$XVFB_PID" "$X11VNC_PID" "$WEBSOCKIFY_PID" "$NOTIFIER_PID")
 mkdir -p "$PROFILE_DIR" || die "cannot use $DATA_DIR"
 clear_stale_locks
 
-# Two tabs on every start, the tab that holds the window first: the holder page
-# (a local file, written above) and then the extension's own popup, which is
-# where the stores and the schedule are switched on. Claim tabs are opened in the
-# last focused window and the content script closes each at its end, and a reload
-# of the extension closes every page of it (see dockerBackgroundCheck.ts): without
-# a page of the browser's own, the last tab of the window would go with either,
-# Chromium exits when its last window closes (code 0 on Linux) and a reload in the
-# middle of that can leave the extension switched off.
+# One tab on every start, the one that holds the window: the holder page (a local
+# file, written above). Claim tabs are opened in the last focused window and the
+# content script closes each at its end, and a reload of the extension closes
+# every page of it (see dockerBackgroundCheck.ts): without a page of the browser's
+# own, the last tab of the window would go with either, Chromium exits when its
+# last window closes (code 0 on Linux) and a reload in the middle of that can
+# leave the extension switched off.
+#
+# The extension's popup as a second tab is opened by the extension itself
+# (background.ts's openPopupTab): Chromium refuses a chrome-extension:// address
+# on its own command line at this point, because the extension is not loaded yet
+# ("This page has been blocked by Chromium"), while it loads it within a second
+# or two and the tab it opens from inside works.
 POPUP_URL="chrome-extension://$(extension_id)/popup.html"
 HOLDER_URL="file://$HOLDER_FILE"
 
 while [ "$STOPPING" = "0" ]; do
   clear_stale_locks
   write_holder_page "$POPUP_URL"
-  log "opening $HOLDER_URL (the tab that holds the window) and $POPUP_URL (the extension's popup)"
-  start_chromium "$HOLDER_URL" "$POPUP_URL"
+  log "opening $HOLDER_URL (the tab that holds the window); the extension opens its popup as the second tab"
+  start_chromium "$HOLDER_URL"
   started=$SECONDS
 
   wait_for_exit

@@ -75,7 +75,10 @@ address): a plain page titled "Free Game Claimer", with a sentence asking for th
 tab to be left open and a link to the popup. It belongs to the browser, not to the
 extension, so nothing the extension does can close it. The second tab is the
 extension's popup (`chrome-extension://<id>/popup.html`), which is where the stores
-and the schedule are switched on, and its icon is in the toolbar.
+and the schedule are switched on, and its icon is in the toolbar. The extension
+opens that second tab itself, on every start: Chromium refuses a
+`chrome-extension://` address on its own command line while the extension is not
+loaded yet, and by the time the extension runs, it is.
 
 Leave the first tab open. Claim tabs are opened in the window that has the focus
 and each one closes itself at the end, and the popup tab closes with every page of

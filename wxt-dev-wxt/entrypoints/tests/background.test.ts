@@ -4502,6 +4502,8 @@ describe('a run left behind by a stopped worker', () => {
     vi.spyOn(fakeBrowser.action, 'setBadgeBackgroundColor').mockResolvedValue(undefined as never);
     // The Docker build's start-up notice goes to the notifier beside it.
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    // A popup tab already open (see openPopupTab): fake-browser implements neither.
+    vi.spyOn(fakeBrowser.tabs, 'query').mockResolvedValue([{ id: 1 }] as never);
     // fake-browser implements neither permissions event, and a start listens on both.
     vi.spyOn(fakeBrowser.permissions.onAdded, 'addListener').mockReturnValue(undefined as never);
     vi.spyOn(fakeBrowser.permissions.onRemoved, 'addListener').mockReturnValue(undefined as never);
@@ -4599,6 +4601,7 @@ describe('the start-up notice in the Docker build', () => {
     dockerBuild.on = false;
     dockerBuild.id = '';
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   // The one event of type `type` the worker sent.
@@ -4639,6 +4642,43 @@ describe('the start-up notice in the Docker build', () => {
     const runner = Object.create(background);
 
     await expect(runner.handleMessage({ target: 'background', action: 'dockerBuild' })).resolves.toBeUndefined();
+  });
+
+  // The container's Chromium refuses a chrome-extension:// address on its own
+  // command line before the extension is loaded, so the popup tab comes from
+  // here (see openPopupTab and docker/entrypoint.sh).
+  it('opens the popup as a tab of its own in the Docker build', async () => {
+    dockerBuild.on = true;
+    const query = vi.spyOn(fakeBrowser.tabs, 'query').mockResolvedValue([] as never);
+    const create = vi.spyOn(fakeBrowser.tabs, 'create').mockResolvedValue({} as never);
+
+    await Object.create(background).main();
+
+    const popup = fakeBrowser.runtime.getURL('/popup.html');
+    expect(query).toHaveBeenCalledWith({ url: popup });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({ url: popup });
+  });
+
+  it('leaves a popup tab that is already open alone', async () => {
+    dockerBuild.on = true;
+    const popup = fakeBrowser.runtime.getURL('/popup.html');
+    vi.spyOn(fakeBrowser.tabs, 'query').mockResolvedValue([{ id: 3, url: popup }] as never);
+    const create = vi.spyOn(fakeBrowser.tabs, 'create').mockResolvedValue({} as never);
+
+    await Object.create(background).main();
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('opens no popup tab in the store build', async () => {
+    const query = vi.spyOn(fakeBrowser.tabs, 'query').mockResolvedValue([] as never);
+    const create = vi.spyOn(fakeBrowser.tabs, 'create').mockResolvedValue({} as never);
+
+    await Object.create(background).main();
+
+    expect(query).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
