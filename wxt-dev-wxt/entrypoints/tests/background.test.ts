@@ -22,7 +22,7 @@ import { readActivityLog } from '../utils/activityLog';
 import { storage } from '#imports';
 import { LAST_CHECK_AT_KEY } from '../utils/newGames';
 import { CLAIM_PROGRESS_KEY } from '../utils/claimProgress';
-import { notifyClaimed } from '../utils/dockerNotify';
+import { dockerNotify, notifyClaimed } from '../utils/dockerNotify';
 import { runResultBadge } from '../utils/runResult';
 
 // Passthrough spies: only the recheckLogins suite swaps in answers.
@@ -36,7 +36,7 @@ vi.mock('../utils/indieGalaGiveaway', async (importOriginal) => {
 });
 // What the Docker build alone does (isDockerBuild) can't be reached in a test
 // build, so the same mock hands out a switch for it.
-const dockerBuild = vi.hoisted(() => ({ on: false }));
+const dockerBuild = vi.hoisted(() => ({ on: false, id: '' }));
 // Passthrough spy: the claim-notice test below reads it (dockerNotify does
 // nothing outside the Docker build, so this is the only way to see the call).
 vi.mock('../utils/dockerNotify', async (importOriginal) => {
@@ -44,9 +44,16 @@ vi.mock('../utils/dockerNotify', async (importOriginal) => {
   return {
     ...actual,
     notifyClaimed: vi.fn(actual.notifyClaimed),
+    // Spied, not replaced: dockerNotify is what the start-up notice goes
+    // through, and a test reads the event it was given.
+    dockerNotify: vi.fn(actual.dockerNotify),
     // Read at each use, so a test can turn the Docker build on.
     get isDockerBuild() {
       return dockerBuild.on;
+    },
+    // The image's build number, which only a Docker build has.
+    get dockerBuild() {
+      return dockerBuild.id;
     },
   };
 });
@@ -4571,6 +4578,51 @@ describe('a run left behind by a stopped worker', () => {
     expect(await getStorageItem(CLAIM_PROGRESS_KEY)).toEqual({ current: 1, total: 6 });
     expect(fakeBrowser.action.setBadgeText).not.toHaveBeenCalled();
     expect(await cleanupLog()).toEqual([]);
+  });
+});
+
+// The container's log has to say which build of the image the code in the
+// browser came from: a profile whose service worker was never refreshed keeps
+// running the first installation's background, and docker/notifier.py compares
+// this number with the image's own (see docker/README.md).
+describe('the start-up notice in the Docker build', () => {
+  beforeEach(() => {
+    fakeBrowser.reset();
+    vi.spyOn(fakeBrowser.action, 'setBadgeText').mockResolvedValue(undefined as never);
+    vi.spyOn(fakeBrowser.action, 'setBadgeBackgroundColor').mockResolvedValue(undefined as never);
+    vi.spyOn(fakeBrowser.permissions.onAdded, 'addListener').mockReturnValue(undefined as never);
+    vi.spyOn(fakeBrowser.permissions.onRemoved, 'addListener').mockReturnValue(undefined as never);
+    vi.mocked(dockerNotify).mockClear();
+  });
+
+  afterEach(() => {
+    dockerBuild.on = false;
+    dockerBuild.id = '';
+    vi.unstubAllGlobals();
+  });
+
+  // The one event of type `type` the worker sent.
+  function noticeOf(type: string): Record<string, unknown> {
+    const sent = vi.mocked(dockerNotify).mock.calls
+        .map(([event]) => event as unknown as Record<string, unknown>)
+        .filter((event) => event.type === type);
+    expect(sent).toHaveLength(1);
+    return sent[0];
+  }
+
+  it('says which build of the image the code came from', async () => {
+    dockerBuild.on = true;
+    dockerBuild.id = '200';
+
+    await Object.create(background).main();
+
+    expect(noticeOf('started')).toMatchObject({ build: '200' });
+  });
+
+  it('sends no build number in the store build', async () => {
+    await Object.create(background).main();
+
+    expect(noticeOf('started')).toMatchObject({ build: '' });
   });
 });
 

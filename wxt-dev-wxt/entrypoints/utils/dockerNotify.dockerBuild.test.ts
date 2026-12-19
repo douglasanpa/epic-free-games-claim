@@ -61,6 +61,33 @@ describe('dockerNotify in the Docker build', () => {
         await Promise.resolve();
     });
 
+    it('sends the image build id in the "started" event', async () => {
+        const fetchSpy = vi.fn(() => Promise.resolve(new Response('ok')));
+        vi.stubGlobal('fetch', fetchSpy);
+        vi.resetModules();
+        vi.stubEnv('WXT_DOCKER', '1');
+        vi.stubEnv('WXT_DOCKER_BUILD', '200');
+        vi.doMock('@/entrypoints/hooks/useStorage.ts', () => ({ getStorageItem: vi.fn(async () => []) }));
+        const { dockerBuild, dockerNotify, DOCKER_NOTIFIER_URL } = await import('@/entrypoints/utils/dockerNotify.ts');
+        expect(dockerBuild).toBe('200');
+        // The background's start-up notice, as background.ts sends it: the
+        // notifier compares this number with the image's own (docker/notifier.py).
+        dockerNotify({ type: 'started', message: 'Free Game Claimer 4.2.0.200', build: dockerBuild });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+        expect(url).toBe(DOCKER_NOTIFIER_URL);
+        expect(JSON.parse(String(init.body))).toEqual({
+            type: 'started',
+            message: 'Free Game Claimer 4.2.0.200',
+            build: '200',
+        });
+    });
+
+    it('sends an empty build id when the build stage set none', async () => {
+        const { dockerBuild } = await loadAsDockerBuild([]);
+        expect(dockerBuild).toBe('');
+    });
+
     it("names Epic's claimed game by its product key, and sends no query string", async () => {
         const sent = await claimedEvent([SKULL], Platforms.Epic, SKULL_TAB);
         expect(sent).toEqual({

@@ -23,6 +23,9 @@ export interface DockerEvent {
     // The reason for "needs_user", or a run's summary.
     message?: string;
     url?: string;
+    // Which build of the image this code came from (see dockerBuild), so the
+    // notifier can tell whether the browser runs the background it shipped.
+    build?: string;
 }
 
 // The notifier beside the browser (see docker/notifier.py). Only the Docker
@@ -31,6 +34,13 @@ export const DOCKER_NOTIFIER_URL = "http://127.0.0.1:8765/event";
 
 // The image's build stage sets it; WXT exposes WXT_* variables to the code.
 export const isDockerBuild: boolean = import.meta.env.WXT_DOCKER === "1";
+
+// Which build of the image this code came from: the number the build stage puts
+// in the manifest's version (see docker/Dockerfile and docker/stamp-manifest.mjs),
+// empty outside it. It travels in the "started" event, and docker/notifier.py
+// compares it with the build id the image carries: a browser still running an
+// older background says so in the container's log.
+export const dockerBuild: string = import.meta.env.WXT_DOCKER_BUILD ?? "";
 
 // Never rejects and never throws: the notifier is optional, and a page being
 // claimed from must not wait for it.

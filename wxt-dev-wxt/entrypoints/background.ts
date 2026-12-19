@@ -167,7 +167,7 @@ import {
   recordHealthOk,
 } from "@/entrypoints/utils/health.ts";
 import {logActivity, logError, pageAddress} from "@/entrypoints/utils/activityLog.ts";
-import {dockerNotify, isDockerBuild, notifyClaimed} from "@/entrypoints/utils/dockerNotify.ts";
+import {dockerBuild, dockerNotify, isDockerBuild, notifyClaimed} from "@/entrypoints/utils/dockerNotify.ts";
 import {scrubText} from "@/entrypoints/utils/diagnosticText.ts";
 import {t} from "@/entrypoints/utils/i18n.ts";
 import {markWhatsNewSeen} from "@/entrypoints/utils/whatsNew.ts";
@@ -272,7 +272,7 @@ export const background = {
 
     // Docker builds only (see dockerNotify.ts): the container's log says which
     // version is up.
-    dockerNotify({type: "started", message: `Free Game Claimer ${extensionVersion()}`});
+    dockerNotify({type: "started", message: `Free Game Claimer ${extensionVersion()}`, build: dockerBuild});
 
     browser.runtime.onStartup.addListener(() => this.handleStartup());
 
