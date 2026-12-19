@@ -142,6 +142,12 @@ a preflight, so requiring JSON is what keeps a store's page, or an ad inside it,
 from forging a `claimed`. The extension sends JSON, and a page cannot send that
 to this notifier without a preflight, which it never answers.
 
+The notifier also reads the `Host` header and answers `403` to any name but
+`127.0.0.1`, `localhost` or `[::1]`. A page whose own name the attacker's DNS
+answers with `127.0.0.1` (DNS rebinding) is the same origin as the notifier for the
+browser, so it needs no preflight and may send JSON; its `Host` is still its own
+name. That matters most for `reloading`, which restarts the browser.
+
 ## When something the browser needs dies
 
 The entrypoint runs the display (Xvfb), the VNC server, noVNC and the notifier
@@ -204,7 +210,11 @@ to 10 minutes, so a reload never cuts one in half. After two reloads of the same
 build the extension stops trying and the notifier's alert (below) is what tells
 you, since reloading in a loop would only close pages. A restart is asked for at
 most once every 10 minutes: a container stuck in a cycle of reloads gets that line
-in its log instead of a browser restarted over and over.
+in its log instead of a browser restarted over and over. The popup's reload gets
+the same limit as its restart: a second `reloading` inside the 10 minutes is
+answered `429`, and the popup, which reloads on a 2xx only, leaves the extension
+alone (a reload with no restart after it would switch it off). The `BUILD MISMATCH`
+below is then what tells you.
 
 If the notifier does not answer before the reload — it is down, or it refused the
 event — nothing is reloaded at all, and the log says so: without the restart the
@@ -232,6 +242,12 @@ same binary, same profile, same display: Chromium gives the address to the
 instance that is up and exits), the popup compares the two builds, and the reload
 and the restart follow on their own. Over noVNC it is the same thing by hand: the
 puzzle-piece icon in the toolbar, then **Free Game Claimer**. Once.
+
+The command refuses, and says so, unless the browser holds the profile right then
+(Chromium's `SingletonLock` names a live process that was started with
+`--load-extension`): during a restart there is nobody to hand the address to, and a
+start of the binary on its own would become a second browser on the same profile,
+without the extension. Try again a few seconds later.
 
 ### Why the version carries a build number
 
@@ -306,8 +322,9 @@ notifier, or the restart did not put the new background in place. Then:
 
 1. Read the log for the lines above. `started … (code build N)` twice with the
    old N and no `cleared` line means the reload or the restart never ran the new
-   background; `restart: refused` means one had already been asked for in the last
-   10 minutes; `restart: FGC_ENTRYPOINT_PID is not set` means the entrypoint was
+   background; `reloading: refused` (or `restart: refused`) means a restart had
+   already been asked for in the last 10 minutes, and the popup did not reload;
+   `restart: FGC_ENTRYPOINT_PID is not set` means the entrypoint was
    started in a way this mechanism does not know.
 2. Restart the container (`docker restart free-game-claimer`). Every start opens
    the popup again, which is what asks the background and can reload it.
