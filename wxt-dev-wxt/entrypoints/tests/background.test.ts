@@ -4624,6 +4624,22 @@ describe('the start-up notice in the Docker build', () => {
 
     expect(noticeOf('started')).toMatchObject({ build: '' });
   });
+
+  // The popup asks this as it opens, and reloads the extension when the answer
+  // is an older build (see dockerBackgroundCheck.ts).
+  it('answers the popup with the build of the image its code came from', async () => {
+    dockerBuild.on = true;
+    dockerBuild.id = '200';
+    const runner = Object.create(background);
+
+    await expect(runner.handleMessage({ target: 'background', action: 'dockerBuild' })).resolves.toEqual({ build: '200' });
+  });
+
+  it('does not answer the popup in the store build', async () => {
+    const runner = Object.create(background);
+
+    await expect(runner.handleMessage({ target: 'background', action: 'dockerBuild' })).resolves.toBeUndefined();
+  });
 });
 
 describe('store health', () => {

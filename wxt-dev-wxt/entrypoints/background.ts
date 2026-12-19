@@ -1,4 +1,4 @@
-import {MessageRequest} from "@/entrypoints/types/messageRequest.ts";
+import {DOCKER_BUILD_ACTION, DockerBuildAnswer, MessageRequest} from "@/entrypoints/types/messageRequest.ts";
 import {getStorageItem, getStorageItems, setStorageItem} from "@/entrypoints/hooks/useStorage.ts";
 import {updateStorageItem} from "@/entrypoints/utils/storageQueue.ts";
 import {dropPendingRedemption, readPendingRedemption, savePendingRedemption} from "@/entrypoints/utils/pendingRedemptions.ts";
@@ -1056,6 +1056,15 @@ export const background = {
 
   async handleMessage(request: MessageRequest, sender?: Browser.runtime.MessageSender) {
     if (request.target !== "background") return;
+
+    // Docker builds only (see dockerNotify.ts): the popup asks which build the
+    // background running in this browser is, and reloads the extension when it
+    // is an older one (see dockerBackgroundCheck.ts). The guard is what the
+    // store build's minifier drops, together with the branch: there the answer
+    // is nothing, and no popup asks.
+    if (isDockerBuild && request.action === DOCKER_BUILD_ACTION) {
+      return {build: dockerBuild} satisfies DockerBuildAnswer;
+    }
 
     if (request.action === "claim") {
       await this.unlessRunning(async () => {
