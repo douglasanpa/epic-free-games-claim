@@ -52,7 +52,8 @@ On a Raspberry Pi 4 (arm64): `docker buildx build --platform linux/arm64 -f dock
 ## First run
 
 1. Open `http://<host>:6080/` and log in with `VNC_PASSWORD`. Every time the
-   browser starts, the extension's popup opens as a tab of its own (see below).
+   browser starts it opens two tabs: a local page that holds its window, and the
+   extension's popup (see below).
 2. In the popup, switch on the stores you use and set the schedule. Every store's
    site access is already granted in this build, so nothing asks for permission
    over VNC. Only the toggles are yours to flip.
@@ -66,22 +67,28 @@ A captcha, an age gate or a Cloudflare check waits for you. The tab is brought t
 the front, the extension's badge turns to "!", and this container's notifier tells
 you if you configured it (below). Solve it in that tab and the claim carries on.
 
-## Keep the Free Game Claimer tab open
+## The tab that holds the window
 
-The browser opens the extension's popup (`chrome-extension://<id>/popup.html`) as
-one of its tabs on every start, and that tab is its home: it is the one the
-extension never closes. Claim tabs are opened in the window that has the focus and
-each one closes itself at the end, so without this tab the last claim of a run
-would leave its window empty, Chromium would exit when its last window closes, and
-the run would stop right there (`claimed: …` and then a restart, on a Raspberry
-Pi).
+Every start opens two tabs. The first is `file:///opt/fgc/home/index.html`, which
+the entrypoint writes on each start (the extension id is part of the popup's
+address): a plain page titled "Free Game Claimer", with a sentence asking for the
+tab to be left open and a link to the popup. It belongs to the browser, not to the
+extension, so nothing the extension does can close it. The second tab is the
+extension's popup (`chrome-extension://<id>/popup.html`), which is where the stores
+and the schedule are switched on, and its icon is in the toolbar.
 
-Leave that tab open. Closing the browser's last tab ends Chromium the same way —
-the log then says `Chromium exited after Ns (code 0): most likely its last window
-was closed` — and the entrypoint starts it again 5 s later, with the popup tab
-back. A claim run that was going does **not** resume: it continues at the next
-scheduled time, or at once with **Claim now** in the popup. The next run is not
-blocked by the interrupted one.
+Leave the first tab open. Claim tabs are opened in the window that has the focus
+and each one closes itself at the end, and the popup tab closes with every page of
+the extension when the extension reloads itself after an update (see
+[Updating](#updating)): with no page of the browser's own, either of those would
+take the window with them. Chromium exits when its last window closes, and one that
+closes in the middle of a reload can leave the extension switched off.
+
+Closing that tab ends Chromium the same way — the log then says `Chromium exited
+after Ns (code 0): most likely its last window was closed` — and the entrypoint
+starts it again 5 s later, with both tabs back. A claim run that was going does
+**not** resume: it continues at the next scheduled time, or at once with **Claim
+now** in the popup. The next run is not blocked by the interrupted one.
 
 ## Notifications (optional)
 
@@ -95,12 +102,15 @@ relays it if you ask it to:
 | `NOTIFY_WEBHOOK_URL` | POSTs the event's JSON to that address |
 | `NOTIFY_EVENTS` | Comma-separated event types sent to Telegram and the webhook. Default `claimed,needs_user`; `all` sends every type |
 | `NOTIFY_PORT` | The notifier's port (default 8765, loopback only) |
+| `FGC_BUILD_MISMATCH_DELAY` | Seconds a build mismatch waits before it is relayed (default 300, see [Updating](#updating)) |
 
 Events: `started` (with the version and the image's build number, see
 [Updating](#updating)), `claimed` (store and game), `needs_user`
 (signed out, captcha, a store that changed, a code to redeem by hand) and
 `run_finished` (each run's summary). A "needs you" for the same store and reason
-is repeated at most every 6 hours. With no variables set everything still lands in
+is repeated at most every 6 hours. A build mismatch (see [Updating](#updating)) is
+logged at once and reaches Telegram and the webhook only if it is still there five
+minutes later. With no variables set everything still lands in
 `docker logs free-game-claimer`: the log always gets **every** event, whatever
 `NOTIFY_EVENTS` says. Only the types in `NOTIFY_EVENTS` are relayed, and by default
 that leaves out `started` (the extension's background fires it every time the
@@ -149,73 +159,99 @@ docker compose up -d --build     # or docker build … && docker rm -f … && do
 ```
 
 `/data` holds the profile, so the store sessions, the settings and the claimed
-games survive. What the browser does with the new image's code depends on the
-extension's version, which is why it carries a build number (below).
+games survive.
+
+The browser keeps an unpacked extension's service worker in the profile and does
+not register it again on its own, whatever the manifest says (that is what was
+measured, below). So the extension puts itself right: the popup is a page of the
+extension and its scripts always come from the disk, the image that just started.
+As the popup opens it asks the background which build it is, and when the answer
+is another build — or no answer at all, which is an older background that does not
+know the question — it writes both builds in the extension's activity log and
+reloads the extension. Chromium then unloads the extension, unregisters the
+service worker and registers it again from the disk, exactly as the Reload button
+of its own developer mode does, and the new background is up a second or two
+later. `chrome.storage.local` survives that, so the stores switched on, the
+schedule, the counter and the claimed lists stay: nothing to sign in to again.
+
+Two things limit it. A reload closes every page of the extension, so the popup tab
+goes with it and the tab that holds the window is what keeps the browser up (see
+above); the popup then has to be opened again for a second attempt. And a claim
+run in progress is waited for, up to 10 minutes, so a reload never cuts one in
+half. After two reloads of the same build the extension stops trying and the
+notifier's alert (below) is what tells you, since reloading in a loop would only
+close pages.
 
 ### Why the version carries a build number
 
 The image writes a build number into the extension's manifest: `version`
 `4.2.0.200` instead of `4.2.0`, and `version_name` `4.2.0 (docker build 200)`.
-Chromium keeps the script of an unpacked extension's service worker in the
-profile, which is `/data` and outlives every image, and reads the manifest's
-version as the identity of the code: while every image shipped `4.2.0`, a new
-image changed nothing in the browser, which went on running the background of
-the first installation — so the claims it made never reached the notifier and
-none of the fixes since arrived. The fourth number follows the build, so each
-build tells the browser the code changed.
-
 The number is the minutes since 2026-01-01T00:00:00Z modulo 65536, worked out in
 the build stage, or the value of `FGC_BUILD` if you pin it for a test
 (`docker build --build-arg FGC_BUILD=200 -f docker/Dockerfile -t fgc:test .`).
-The same source gives the same number, which is what the layer cache already
-does for the rest of the build. The store builds are untouched: their manifests
-still say `4.2.0`.
+The same source gives the same number, which is what the layer cache already does
+for the rest of the build. The store builds are untouched: their manifests still
+say `4.2.0`.
 
-### Check that the code the browser runs is the image's
+The number is what the two sides compare: the entrypoint reads it from the
+image's manifest, and the extension's code carries it too (`WXT_DOCKER_BUILD` at
+build time), which is how the popup's build and the background's can be told
+apart.
 
-Two lines in `docker logs free-game-claimer`, both ending in the same N:
+### What the log says
+
+The entrypoint's line and the extension's, both ending in the same N:
 
 ```
 [..] extension 4.2.0.200 (image build 200)
 [..] started: Free Game Claimer 4.2.0.200 (code build 200)
 ```
 
-The first comes from the entrypoint on every start, the second from the
-extension's own background through the notifier (`started` fires every time the
-browser wakes the worker). The same N means the browser is running this image's
-code. A different N is the case below.
-
-### The build mismatch alert
+The first comes on every start, the second from the extension's own background
+through the notifier (`started` fires every time the browser wakes the worker).
+The same N means the browser is running this image's code. The first start after
+an update is the other case, and looks like this:
 
 ```
-[..] started: Free Game Claimer 4.2.0.200 (code build 100)
-[..] BUILD MISMATCH: the browser runs the background of code build 100, but this image is build 200: …
+[..] extension 4.2.0.150 (image build 150)
+[..] started: Free Game Claimer 4.2.0.150 (code build 100)     <- the profile's older background
+[..] BUILD MISMATCH: the browser runs the background of code build 100, but this image is build 150: …
+[..] BUILD MISMATCH: telling its owner only if it is still there in 5 min (docker/README.md)
+[..] started: Free Game Claimer 4.2.0.150 (code build 150)     <- the reload's background
+[..] BUILD MISMATCH cleared: the background was replaced by the one in this image (code build 150); nothing relayed
 ```
 
-It means the profile's copy of the extension is older than the image that just
-started: the browser is running a background from an earlier installation, and
-what it reports (a claim, a store that needs you) is that older code's. The same
-notice reaches Telegram and the webhook as a `needs_user` with store
-`Free Game Claimer`, at most once every 6 hours. An image built without a build
-number checks nothing, and says so in the notifier's first lines.
+The two `BUILD MISMATCH` lines are the log's, not your phone's: a mismatch that
+the popup's reload fixes within five minutes is never relayed. The extension's
+activity log (in a problem report) has the reload itself:
 
-### When the two numbers never agree
+```
+docker: the background runs code build 100, the popup is build 150: reloading the extension (attempt 1 of 2)
+```
 
-Measured on Dec 19 (Chromium 156, `--load-extension`, a profile on `/data`): the
-version alone does **not** get the background swapped. Chromium takes the
-extension as already installed on every start, never registers the service
-worker again, and keeps the first installation's script — the number going up
-*or* down makes no difference, and the log above is what says so instead of
-leaving you with claims nobody hears about.
+### If the alert reaches you
 
-What does make the browser register again is a new extension **identity**: the
-popup URL's id is the hash of the extension's directory, so a directory per
-build (`/opt/fgc/extension/200`, loaded with `--load-extension=$EXTENSION_DIR`,
-`EXTENSION_DIR=/opt/fgc/extension/200`) is loaded as a new extension, with a
-fresh service worker and the new code in it (verified on the same profile). The
-price is that the popup's own settings are per extension id: the stores switched
-on, the schedule and the claimed lists start over, while the store sessions in
-the profile survive. That is why it is not what this image does by default.
+A `needs_user` whose store is `Free Game Claimer` means the mismatch outlived the
+wait: the browser is still running an older background five minutes after it
+started, so the popup's reload did not happen or did not work. Then:
+
+1. Read the log for the lines above. `started … (code build N)` twice with the
+   old N and no `cleared` line means the reload never ran the new background.
+2. Restart the container (`docker restart free-game-claimer`). Every start opens
+   the popup again, which is what asks the background and can reload it.
+3. If the two numbers never agree, the extension's activity log over noVNC (the
+   popup's report dialog) has the attempts, with the two build numbers, and that
+   is what to send with a problem report. An image built without a build number
+   checks nothing and says so in the notifier's first lines.
+
+What solves it another way is a new extension **identity**: the popup's address
+carries the id, which is the hash of the extension's directory, so a directory per
+build (`/opt/fgc/extension/200`, loaded with `--load-extension=$EXTENSION_DIR`)
+is loaded as a new extension, with a fresh service worker and the new code in it
+(verified on the same profile). The price is that the popup's settings are per
+extension id: the stores switched on, the schedule and the claimed lists start
+over at every update, while the store sessions in the profile survive. That is why
+this image does not do it.
 
 ## Troubleshooting
 
@@ -226,7 +262,7 @@ the profile survive. That is why it is not what this image does by default.
 | A `415` in the notifier's log | Something that is not the extension posted to it, and it was dropped: only `application/json` is relayed |
 | `Chromium could not use its sandbox` in the log | Expected in a default container: it restarts with `--no-sandbox`. Set `CHROMIUM_NO_SANDBOX=1` to skip the attempt, `0` to forbid it |
 | The log repeats `Chromium exited after 0s` | Read `/data/chromium.log` (`docker exec … head -50 /data/chromium.log`) |
-| `code 0 after …: most likely its last window was closed` and the run stopped halfway | The Free Game Claimer tab was closed. Leave it open: the run in progress ends with the browser and continues at the next scheduled time or with **Claim now** |
+| `code 0 after …: most likely its last window was closed` and the run stopped halfway | The tab that holds the window was closed. Leave it open: the run in progress ends with the browser and continues at the next scheduled time or with **Claim now** |
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
