@@ -92,7 +92,12 @@ COPY --from=build /src/wxt-dev-wxt/dist/chrome-mv3 /opt/fgc/extension
 COPY --from=build /src/build-id /opt/fgc/build
 COPY docker/entrypoint.sh /usr/local/bin/fgc-entrypoint.sh
 COPY docker/notifier.py /opt/fgc/notifier.py
-RUN chmod 0755 /usr/local/bin/fgc-entrypoint.sh /opt/fgc/notifier.py
+# The one step a profile from before this image needs: it opens the popup in the
+# browser that is already running, and the popup is what notices the older
+# background and asks for the reload this image's code comes in with
+# (docker/README.md).
+COPY docker/fgc-open-popup.sh /usr/local/bin/fgc-open-popup
+RUN chmod 0755 /usr/local/bin/fgc-entrypoint.sh /opt/fgc/notifier.py /usr/local/bin/fgc-open-popup
 
 VOLUME ["/data"]
 EXPOSE 6080
