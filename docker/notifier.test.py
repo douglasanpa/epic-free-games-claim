@@ -395,6 +395,29 @@ class BuildCheckTest(unittest.TestCase):
 
         self.assertEqual(notifier.output().count("restarting Chromium"), 1)
 
+    # A cleared reload's sleeping timer must not fire a later reload of the same
+    # build ahead of its own wait: each wait is matched by object identity, not
+    # by the build string alone.
+    def test_a_cleared_reload_timer_does_not_fire_a_later_reload_early(self):
+        notifier = self.notifier(self.build_file(200), restart_delay="2")
+
+        notifier.reloading("200")
+        notifier.wait_for("reloading: waiting")
+        notifier.started("200")
+        notifier.wait_for("came back by itself")
+
+        # Start a fresh 2 s wait just before the first timer wakes up (~1.2 s in).
+        time.sleep(1.2)
+        notifier.reloading("200")
+        # 1.1 s later the first timer has already woken (at ~2.0 s) while the
+        # second still has ~0.9 s left: clearing the second with `started` must
+        # prevent any restart.
+        time.sleep(1.1)
+        notifier.started("200")
+        time.sleep(1.2)
+
+        self.assertNotIn("restarting Chromium", notifier.output())
+
     def test_without_a_build_file_nothing_is_compared(self):
         missing = self.build_file()
         notifier = self.notifier(missing)

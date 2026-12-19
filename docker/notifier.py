@@ -154,10 +154,12 @@ _lock = threading.Lock()
 # image's clears it: that is the popup's reload, the mismatch over.
 _pending_mismatch = {"alert": None}
 
-# The popup's reload waiting out RESTART_DELAY_SECONDS, as the build it was for
-# (None when nothing is waiting). A `started` whose build is this image's clears
-# it: the reload put the new background in place by itself.
-_pending_reload = {"build": None}
+# The popup's reload waiting out RESTART_DELAY_SECONDS, as a unique dict
+# {"build": ...} (None when nothing is waiting). Checked by object identity in
+# wait_out_reload so a superseded timer for the same build cannot fire a newer
+# wait early. A `started` whose build is this image's clears it: the reload put
+# the new background in place by itself.
+_pending_reload = {"current": None}
 
 # time.monotonic() of the last restart asked for (see ask_for_restart).
 _last_restart = {"at": None}
@@ -409,15 +411,15 @@ def ask_for_restart(build):
             "container by hand (docker/README.md)")
 
 
-def wait_out_reload(build):
+def wait_out_reload(pending):
     """Sleeps RESTART_DELAY_SECONDS, then asks for the restart unless the
     background of this image came back meanwhile."""
     time.sleep(RESTART_DELAY_SECONDS)
     with _lock:
-        if _pending_reload["build"] != build:
+        if _pending_reload["current"] is not pending:
             return
-        _pending_reload["build"] = None
-    ask_for_restart(build)
+        _pending_reload["current"] = None
+    ask_for_restart(pending["build"])
 
 
 def check_reload(event):
@@ -434,23 +436,24 @@ def check_reload(event):
         log(f"[{now_iso()}] reloading: the popup says code build {build or 'nothing'}, but this image is "
             f"build {IMAGE_BUILD}: no restart asked (docker/README.md)")
         return
+    pending = {"build": build}
     with _lock:
-        if _pending_reload["build"] is not None:
+        if _pending_reload["current"] is not None:
             return
-        _pending_reload["build"] = build
+        _pending_reload["current"] = pending
     log(f"[{now_iso()}] reloading: waiting {delay_label(RESTART_DELAY_SECONDS)} for the background of this "
         "image before the browser is started again (docker/README.md)")
-    threading.Thread(target=wait_out_reload, args=(build,), daemon=True).start()
+    threading.Thread(target=wait_out_reload, args=(pending,), daemon=True).start()
 
 
 def clear_pending_reload(event):
     """A `started` whose build is this image's: the reload put the new background
     in place by itself, so no restart is needed."""
     with _lock:
-        build = _pending_reload["build"]
-        if build is None:
+        pending = _pending_reload["current"]
+        if pending is None:
             return
-        _pending_reload["build"] = None
+        _pending_reload["current"] = None
     log(f"[{now_iso()}] reloading: the background of this image came back by itself (code build "
         f"{one_line(event.get('build') or '', 32)}); no restart asked")
 
@@ -467,7 +470,7 @@ def refuses_reload(event):
         return False
     with _lock:
         last = _last_restart["at"]
-        if _pending_reload["build"] is not None or last is None:
+        if _pending_reload["current"] is not None or last is None:
             return False
         if time.monotonic() - last >= RESTART_INTERVAL_SECONDS:
             return False
