@@ -106,19 +106,24 @@ relays it if you ask it to:
 | `NOTIFY_EVENTS` | Comma-separated event types sent to Telegram and the webhook. Default `claimed,needs_user`; `all` sends every type |
 | `NOTIFY_PORT` | The notifier's port (default 8765, loopback only) |
 | `FGC_BUILD_MISMATCH_DELAY` | Seconds a build mismatch waits before it is relayed (default 300, see [Updating](#updating)) |
+| `FGC_RELOAD_RESTART_DELAY` | Seconds the notifier waits, after the popup's reload, for the new background to announce itself before it restarts the browser (default 15, see [Updating](#updating)) |
+| `FGC_RELOAD_RESTART_INTERVAL` | Seconds between two browser restarts at the least (default 600) |
 
 Events: `started` (with the version and the image's build number, see
 [Updating](#updating)), `claimed` (store and game), `needs_user`
-(signed out, captcha, a store that changed, a code to redeem by hand) and
-`run_finished` (each run's summary). A "needs you" for the same store and reason
+(signed out, captcha, a store that changed, a code to redeem by hand),
+`run_finished` (each run's summary) and `reloading` (the popup is about to reload
+the extension, which is how the browser comes to run this image's background; see
+[Updating](#updating)). A "needs you" for the same store and reason
 is repeated at most every 6 hours. A build mismatch (see [Updating](#updating)) is
 logged at once and reaches Telegram and the webhook only if it is still there five
 minutes later. With no variables set everything still lands in
 `docker logs free-game-claimer`: the log always gets **every** event, whatever
 `NOTIFY_EVENTS` says. Only the types in `NOTIFY_EVENTS` are relayed, and by default
 that leaves out `started` (the extension's background fires it every time the
-browser wakes it, which is many times a day) and `run_finished` (one per run). Add
-them, e.g. `NOTIFY_EVENTS=claimed,needs_user,run_finished`, if you want them on
+browser wakes it, which is many times a day), `run_finished` (one per run) and
+`reloading` (an update, twice at most). Add them, e.g.
+`NOTIFY_EVENTS=claimed,needs_user,run_finished`, if you want them on
 your phone. The claimed-game events come from the background
 page, which confirms Epic's, Steam's and IndieGala's claims; GOG's giveaway and
 Prime Gaming's offers are counted in the run's summary instead.
@@ -166,24 +171,67 @@ games survive.
 
 The browser keeps an unpacked extension's service worker in the profile and does
 not register it again on its own, whatever the manifest says (that is what was
-measured, below). So the extension puts itself right: the popup is a page of the
-extension and its scripts always come from the disk, the image that just started.
-As the popup opens it asks the background which build it is, and when the answer
-is another build — or no answer at all, which is an older background that does not
-know the question — it writes both builds in the extension's activity log and
-reloads the extension. Chromium then unloads the extension, unregisters the
-service worker and registers it again from the disk, exactly as the Reload button
-of its own developer mode does, and the new background is up a second or two
-later. `chrome.storage.local` survives that, so the stores switched on, the
-schedule, the counter and the claimed lists stay: nothing to sign in to again.
+measured, below). So the extension puts itself right, in two steps, and the
+container takes the second:
 
-Two things limit it. A reload closes every page of the extension, so the popup tab
-goes with it and the tab that holds the window is what keeps the browser up (see
-above); the popup then has to be opened again for a second attempt. And a claim
-run in progress is waited for, up to 10 minutes, so a reload never cuts one in
-half. After two reloads of the same build the extension stops trying and the
-notifier's alert (below) is what tells you, since reloading in a loop would only
-close pages.
+1. **The popup reloads the extension.** The popup is a page of the extension and
+   its scripts always come from the disk, the image that just started. As it opens
+   it asks the background which build it is, and when the answer is another build
+   — or no answer at all, which is an older background that does not know the
+   question — it writes both builds in the extension's activity log and reloads
+   the extension: the same path as the Reload button of the browser's own
+   developer mode.
+2. **The container starts the browser again.** In this Chromium that reload
+   unregisters the older background and leaves the unpacked extension switched
+   off (`unsupportedDeveloperExtension`), so the reload on its own would only cost
+   you a dead extension until the next start. Before reloading, the popup tells the
+   notifier and waits for its answer; the notifier waits 15 seconds for the new
+   build's background to announce itself — a Chromium that managed the reload by
+   itself would send that, and then nothing more would be needed — and otherwise
+   asks the entrypoint to restart the browser (`SIGUSR1`). Chromium is closed
+   calmly, so its cookies are written back, and the start that follows registers
+   the background on the disk. `chrome.storage.local` survives all of it, so the
+   stores switched on, the schedule, the counter and the claimed lists stay:
+   nothing to sign in to again.
+
+The price is a few seconds with the browser closed. The tabs come back by
+themselves, and a claim run that was going ends there: it continues at the next
+scheduled time or with **Claim now**. Two things limit it. A reload closes every
+page of the extension, so the popup tab goes with it and the tab that holds the
+window is what keeps the browser up (see above), and the popup then has to be
+opened again for a second attempt. And a claim run in progress is waited for, up
+to 10 minutes, so a reload never cuts one in half. After two reloads of the same
+build the extension stops trying and the notifier's alert (below) is what tells
+you, since reloading in a loop would only close pages. A restart is asked for at
+most once every 10 minutes: a container stuck in a cycle of reloads gets that line
+in its log instead of a browser restarted over and over.
+
+If the notifier does not answer before the reload — it is down, or it refused the
+event — nothing is reloaded at all, and the log says so: without the restart the
+notifier asks for, a reload would leave the extension switched off, which is worse
+than an older background that still claims. The `BUILD MISMATCH` below is then
+what tells you.
+
+### A profile from before this image
+
+Everything above starts with the popup, and the popup is opened by the extension's
+own background on every start. A background old enough not to do that — one from
+before this mechanism, such as an image built before December 2026 on a profile
+that has never run a newer one — opens no popup, so nothing compares anything and
+the browser goes on with that background. The container's log says so: the
+`started` line has no `(code build N)` at all, and `BUILD MISMATCH` explains it.
+
+One command is all that profile needs, from the host:
+
+```bash
+docker exec free-game-claimer fgc-open-popup
+```
+
+It hands the popup's address to the browser already running (a second start of the
+same binary, same profile, same display: Chromium gives the address to the
+instance that is up and exits), the popup compares the two builds, and the reload
+and the restart follow on their own. Over noVNC it is the same thing by hand: the
+puzzle-piece icon in the toolbar, then **Free Game Claimer**. Once.
 
 ### Why the version carries a build number
 
@@ -220,26 +268,47 @@ an update is the other case, and looks like this:
 [..] started: Free Game Claimer 4.2.0.150 (code build 100)     <- the profile's older background
 [..] BUILD MISMATCH: the browser runs the background of code build 100, but this image is build 150: …
 [..] BUILD MISMATCH: telling its owner only if it is still there in 5 min (docker/README.md)
-[..] started: Free Game Claimer 4.2.0.150 (code build 150)     <- the reload's background
+[..] reloading: the background runs code build 100, the popup is build 150: reloading the extension (attempt 1 of 2)
+[..] reloading: waiting 15 s for the background of this image before the browser is started again (docker/README.md)
+[..] restarting Chromium: the extension was reloaded for build 150 and its background did not come back in 15 s; asking the entrypoint to start the browser again, which registers the one in this image (docker/README.md)
+[..] closing Chromium so the profile is saved
+[..] extension 4.2.0.150 (image build 150)
+[..] started: Free Game Claimer 4.2.0.150 (code build 150)     <- the restart's background
 [..] BUILD MISMATCH cleared: the background was replaced by the one in this image (code build 150); nothing relayed
 ```
 
 The two `BUILD MISMATCH` lines are the log's, not your phone's: a mismatch that
-the popup's reload fixes within five minutes is never relayed. The extension's
-activity log (in a problem report) has the reload itself:
+the reload and the restart fix within five minutes is never relayed. To follow one
+update through the log, read it top to bottom: `image build N` (the image that just
+started), `code build N` (what the browser was running before), the two
+`BUILD MISMATCH` lines, the `reloading:` pair, the `restarting Chromium:` line with
+its `closing Chromium so the profile is saved`, and then the second `extension …
+(image build N)` / `started … (code build N)` pair, this time with both numbers the
+same, closed by `BUILD MISMATCH cleared`. A reload that the browser managed by
+itself would show `reloading: the background of this image came back by itself …;
+no restart asked` instead, and no restart. The extension's activity log (in a
+problem report) has the reload itself:
 
 ```
 docker: the background runs code build 100, the popup is build 150: reloading the extension (attempt 1 of 2)
 ```
 
+A profile from before this image has a `started` line with no build at all, and
+`BUILD MISMATCH` says the popup was never opened: `docker exec free-game-claimer
+fgc-open-popup` is the one step (above).
+
 ### If the alert reaches you
 
 A `needs_user` whose store is `Free Game Claimer` means the mismatch outlived the
 wait: the browser is still running an older background five minutes after it
-started, so the popup's reload did not happen or did not work. Then:
+started, so the popup never ran the reload, the reload was not taken by the
+notifier, or the restart did not put the new background in place. Then:
 
 1. Read the log for the lines above. `started … (code build N)` twice with the
-   old N and no `cleared` line means the reload never ran the new background.
+   old N and no `cleared` line means the reload or the restart never ran the new
+   background; `restart: refused` means one had already been asked for in the last
+   10 minutes; `restart: FGC_ENTRYPOINT_PID is not set` means the entrypoint was
+   started in a way this mechanism does not know.
 2. Restart the container (`docker restart free-game-claimer`). Every start opens
    the popup again, which is what asks the background and can reload it.
 3. If the two numbers never agree, the extension's activity log over noVNC (the
@@ -268,6 +337,7 @@ this image does not do it.
 | `code 0 after …: most likely its last window was closed` and the run stopped halfway | The tab that holds the window was closed. Leave it open: the run in progress ends with the browser and continues at the next scheduled time or with **Claim now** |
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself |
+| `started` has no `(code build N)` and `BUILD MISMATCH` says the popup was never opened | A profile whose background predates this image: `docker exec free-game-claimer fgc-open-popup`, once (see [Updating](#updating)) |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
 
 ## Limitations
