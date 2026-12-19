@@ -96,7 +96,8 @@ relays it if you ask it to:
 | `NOTIFY_EVENTS` | Comma-separated event types sent to Telegram and the webhook. Default `claimed,needs_user`; `all` sends every type |
 | `NOTIFY_PORT` | The notifier's port (default 8765, loopback only) |
 
-Events: `started` (with the version), `claimed` (store and game), `needs_user`
+Events: `started` (with the version and the image's build number, see
+[Updating](#updating)), `claimed` (store and game), `needs_user`
 (signed out, captcha, a store that changed, a code to redeem by hand) and
 `run_finished` (each run's summary). A "needs you" for the same store and reason
 is repeated at most every 6 hours. With no variables set everything still lands in
@@ -148,8 +149,73 @@ docker compose up -d --build     # or docker build … && docker rm -f … && do
 ```
 
 `/data` holds the profile, so the store sessions, the settings and the claimed
-games survive. A new image version shows up as an `update` in the extension, the
-same as a store update.
+games survive. What the browser does with the new image's code depends on the
+extension's version, which is why it carries a build number (below).
+
+### Why the version carries a build number
+
+The image writes a build number into the extension's manifest: `version`
+`4.2.0.200` instead of `4.2.0`, and `version_name` `4.2.0 (docker build 200)`.
+Chromium keeps the script of an unpacked extension's service worker in the
+profile, which is `/data` and outlives every image, and reads the manifest's
+version as the identity of the code: while every image shipped `4.2.0`, a new
+image changed nothing in the browser, which went on running the background of
+the first installation — so the claims it made never reached the notifier and
+none of the fixes since arrived. The fourth number follows the build, so each
+build tells the browser the code changed.
+
+The number is the minutes since 2026-01-01T00:00:00Z modulo 65536, worked out in
+the build stage, or the value of `FGC_BUILD` if you pin it for a test
+(`docker build --build-arg FGC_BUILD=200 -f docker/Dockerfile -t fgc:test .`).
+The same source gives the same number, which is what the layer cache already
+does for the rest of the build. The store builds are untouched: their manifests
+still say `4.2.0`.
+
+### Check that the code the browser runs is the image's
+
+Two lines in `docker logs free-game-claimer`, both ending in the same N:
+
+```
+[..] extension 4.2.0.200 (image build 200)
+[..] started: Free Game Claimer 4.2.0.200 (code build 200)
+```
+
+The first comes from the entrypoint on every start, the second from the
+extension's own background through the notifier (`started` fires every time the
+browser wakes the worker). The same N means the browser is running this image's
+code. A different N is the case below.
+
+### The build mismatch alert
+
+```
+[..] started: Free Game Claimer 4.2.0.200 (code build 100)
+[..] BUILD MISMATCH: the browser runs the background of code build 100, but this image is build 200: …
+```
+
+It means the profile's copy of the extension is older than the image that just
+started: the browser is running a background from an earlier installation, and
+what it reports (a claim, a store that needs you) is that older code's. The same
+notice reaches Telegram and the webhook as a `needs_user` with store
+`Free Game Claimer`, at most once every 6 hours. An image built without a build
+number checks nothing, and says so in the notifier's first lines.
+
+### When the two numbers never agree
+
+Measured on Dec 19 (Chromium 156, `--load-extension`, a profile on `/data`): the
+version alone does **not** get the background swapped. Chromium takes the
+extension as already installed on every start, never registers the service
+worker again, and keeps the first installation's script — the number going up
+*or* down makes no difference, and the log above is what says so instead of
+leaving you with claims nobody hears about.
+
+What does make the browser register again is a new extension **identity**: the
+popup URL's id is the hash of the extension's directory, so a directory per
+build (`/opt/fgc/extension/200`, loaded with `--load-extension=$EXTENSION_DIR`,
+`EXTENSION_DIR=/opt/fgc/extension/200`) is loaded as a new extension, with a
+fresh service worker and the new code in it (verified on the same profile). The
+price is that the popup's own settings are per extension id: the stores switched
+on, the schedule and the claimed lists start over, while the store sessions in
+the profile survive. That is why it is not what this image does by default.
 
 ## Troubleshooting
 
