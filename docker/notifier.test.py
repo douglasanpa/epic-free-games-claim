@@ -9,9 +9,11 @@ checked is the line the container's log gets and the notice that leaves it, not
 a rewritten copy of the logic. Standard library only, like the notifier itself.
 """
 
+import http.client
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -19,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -86,7 +89,8 @@ class Collector:
 class Notifier:
     """The notifier itself, as the entrypoint starts it."""
 
-    def __init__(self, build_file, webhook_url, mismatch_delay="1", restart_delay="1", restart_interval="600"):
+    def __init__(self, build_file, webhook_url, mismatch_delay="1", restart_delay="1", restart_interval="600",
+                 entrypoint_pid=None):
         self.port = free_port()
         self.url = "http://127.0.0.1:%d/event" % self.port
         # mkstemp's own descriptor, closed here: on Windows the file cannot be
@@ -107,6 +111,9 @@ class Notifier:
         # entrypoint's pid is what SIGUSR1 goes to (docker/entrypoint.sh).
         for secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "FGC_ENTRYPOINT_PID"):
             env.pop(secret, None)
+        # Only a test that watches the signal says whose pid it is.
+        if entrypoint_pid is not None:
+            env["FGC_ENTRYPOINT_PID"] = str(entrypoint_pid)
         self.log = open(self.log_path, "w", encoding="utf-8")
         self.process = subprocess.Popen([sys.executable, NOTIFIER], env=env,
                                         stdout=self.log, stderr=subprocess.STDOUT)
@@ -155,6 +162,36 @@ class Notifier:
                                          headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             assert response.status == 200, response.status
+
+    def raw(self, method, headers, body=b"", path="/event"):
+        """One request with exactly the headers given (Host included), as a
+        page or another process could make it: the status and the headers of the
+        answer."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=TIMEOUT)
+        try:
+            connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            for name, value in headers.items():
+                connection.putheader(name, value)
+            connection.putheader("Content-Length", str(len(body)))
+            connection.endheaders(body)
+            response = connection.getresponse()
+            response.read()
+            return response.status, dict(response.getheaders())
+        finally:
+            connection.close()
+
+    def status_of(self, event):
+        """The status the notifier answers one event with, 4xx included: what the
+        popup's fetch sees (dockerNotifyAndWait takes only a 2xx)."""
+        request = urllib.request.Request(self.url, data=json.dumps(event).encode("utf-8"),
+                                         method="POST",
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code
 
     def started(self, build):
         """The background's start-up notice (see dockerNotify.ts)."""
@@ -328,19 +365,35 @@ class BuildCheckTest(unittest.TestCase):
         self.assertEqual(self.collector.posts, [])
 
     # A browser that cannot be got into a restart loop: the second reload of the
-    # same ten minutes gets a line in the log instead.
+    # same ten minutes gets no restart. The popup reloads the extension on a 2xx
+    # only, and a reload without a restart after it leaves the extension
+    # switched off, so the answer is a 429 and the popup leaves the extension on.
     def test_a_second_reload_within_the_interval_is_refused(self):
         notifier = self.notifier(self.build_file(200), restart_delay="1", restart_interval="600")
 
         notifier.reloading("200")
         notifier.wait_for("restarting Chromium")
-        notifier.reloading("200")
-        notifier.wait_for("restart: refused")
+        status = notifier.status_of({"type": "reloading", "build": "200"})
+        notifier.wait_for("reloading: refused")
         self.settle()
 
         output = notifier.output()
+        self.assertEqual(status, 429)
         self.assertEqual(output.count("restarting Chromium"), 1)
         self.assertIn("the browser was restarted less than 10 min ago", output)
+        self.assertIn("the popup is told not to reload", output)
+
+    # Two popups open at once both announce their reload; the second one has
+    # the first one's restart to follow it, and is not refused.
+    def test_a_second_popup_in_the_same_wait_is_taken(self):
+        notifier = self.notifier(self.build_file(200), restart_delay="2")
+
+        self.assertEqual(notifier.status_of({"type": "reloading", "build": "200"}), 200)
+        self.assertEqual(notifier.status_of({"type": "reloading", "build": "200"}), 200)
+        notifier.wait_for("restarting Chromium")
+        self.settle()
+
+        self.assertEqual(notifier.output().count("restarting Chromium"), 1)
 
     def test_without_a_build_file_nothing_is_compared(self):
         missing = self.build_file()
@@ -353,6 +406,141 @@ class BuildCheckTest(unittest.TestCase):
 
         self.assertNotIn("BUILD MISMATCH", notifier.output())
         self.assertEqual(self.collector.of_type("needs_user"), [])
+
+
+class RequestGuardTest(unittest.TestCase):
+    """Who can reach `reloading` -- which restarts the browser -- and who cannot.
+    The page of a store in the container's own browser is the one to keep out."""
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp(prefix="fgc-guard-")
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+        self.collector = Collector().start()
+        self.addCleanup(self.collector.stop)
+        build_file = os.path.join(self.directory, "build")
+        with open(build_file, "w", encoding="utf-8") as handle:
+            handle.write("200\n")
+        self.notifier = Notifier(build_file, self.collector.url).start()
+        self.addCleanup(self.notifier.stop)
+        self.event = json.dumps({"type": "reloading", "build": "200"}).encode("utf-8")
+
+    def local(self):
+        return "127.0.0.1:%d" % self.notifier.port
+
+    def test_a_preflight_is_refused(self):
+        # What a page's fetch with a JSON body sends first: nothing in the
+        # answer allows it, so the browser never sends the POST.
+        status, headers = self.notifier.raw("OPTIONS", {
+            "Host": self.local(),
+            "Origin": "https://store.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+            "Access-Control-Request-Private-Network": "true",
+        })
+
+        self.assertGreaterEqual(status, 400)
+        self.assertFalse([name for name in headers if name.lower().startswith("access-control-")])
+
+    def test_only_json_is_taken(self):
+        # The types a page can send to another origin without a preflight.
+        for kind in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", ""):
+            headers = {"Host": self.local()}
+            if kind:
+                headers["Content-Type"] = kind
+            status, _ = self.notifier.raw("POST", headers, self.event)
+            self.assertEqual(status, 415, kind)
+        self.settle()
+
+        self.assertNotIn("reloading", self.notifier.output())
+
+    def test_a_rebound_host_is_refused(self):
+        # DNS rebinding: the page's own name answers with 127.0.0.1, so the
+        # request is same-origin for the browser, JSON and all. Its Host is
+        # still the page's name.
+        for host in ("evil.example:%d" % self.notifier.port, "evil.example", "127.0.0.1.evil.example:%d" % self.notifier.port):
+            status, _ = self.notifier.raw("POST", {"Host": host, "Content-Type": "application/json"}, self.event)
+            self.assertEqual(status, 403, host)
+        self.settle()
+
+        self.assertNotIn("reloading", self.notifier.output())
+
+    def test_the_extension_and_a_local_client_are_taken(self):
+        for host in (self.local(), "localhost:%d" % self.notifier.port, "[::1]:%d" % self.notifier.port):
+            status, _ = self.notifier.raw("POST", {"Host": host, "Content-Type": "application/json; charset=utf-8"},
+                                          self.event)
+            self.assertEqual(status, 200, host)
+        self.notifier.wait_for("reloading: ")
+
+    def settle(self):
+        time.sleep(0.5)
+
+
+@unittest.skipUnless(hasattr(signal, "SIGUSR1") and os.name == "posix", "the container is Linux: SIGUSR1")
+class RestartSignalTest(unittest.TestCase):
+    """The other half of the request for a browser restart: the signal itself,
+    which BuildCheckTest cannot see (it has no entrypoint to signal)."""
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp(prefix="fgc-signal-")
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+        self.collector = Collector().start()
+        self.addCleanup(self.collector.stop)
+        self.build_file = os.path.join(self.directory, "build")
+        with open(self.build_file, "w", encoding="utf-8") as handle:
+            handle.write("200\n")
+
+    def entrypoint(self):
+        """A process that traps SIGUSR1 as the entrypoint does, and says so in a
+        file instead of restarting anything."""
+        got = os.path.join(self.directory, "got")
+        ready = os.path.join(self.directory, "ready")
+        code = ("import signal, sys, time\n"
+                "signal.signal(signal.SIGUSR1, lambda *a: open(sys.argv[1], 'w').write('usr1'))\n"
+                "open(sys.argv[2], 'w').write('up')\n"
+                "time.sleep(60)\n")
+        process = subprocess.Popen([sys.executable, "-c", code, got, ready])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + TIMEOUT
+        while not os.path.exists(ready) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(ready), "the stand-in entrypoint never came up")
+        return process, got
+
+    def wait_for_file(self, path):
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            if os.path.exists(path):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_a_reload_signals_the_entrypoint_once(self):
+        process, got = self.entrypoint()
+        notifier = Notifier(self.build_file, self.collector.url, restart_delay="1", entrypoint_pid=process.pid).start()
+        self.addCleanup(notifier.stop)
+
+        notifier.reloading("200")
+        self.assertTrue(self.wait_for_file(got), "SIGUSR1 never reached the entrypoint")
+        self.assertEqual(notifier.status_of({"type": "reloading", "build": "200"}), 429)
+        notifier.wait_for("reloading: refused")
+
+        self.assertIsNone(process.poll(), "the signal killed the entrypoint")
+        self.assertNotIn("could not be sent", notifier.output())
+
+    def test_no_signal_without_the_image_build(self):
+        # A popup from another build than the image's is not the reload this
+        # asks a restart for, and a signal to the entrypoint would cost the
+        # owner a browser.
+        process, got = self.entrypoint()
+        notifier = Notifier(self.build_file, self.collector.url, restart_delay="1", entrypoint_pid=process.pid).start()
+        self.addCleanup(notifier.stop)
+
+        notifier.reloading("999")
+        notifier.wait_for("no restart asked")
+        time.sleep(1.5)
+
+        self.assertFalse(os.path.exists(got))
 
 
 if __name__ == "__main__":

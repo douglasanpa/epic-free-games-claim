@@ -455,6 +455,28 @@ def clear_pending_reload(event):
         f"{one_line(event.get('build') or '', 32)}); no restart asked")
 
 
+def refuses_reload(event):
+    """True for a `reloading` that no browser restart can follow right now: the
+    last one was less than RESTART_INTERVAL_SECONDS ago, so ask_for_restart would
+    refuse it. The popup reloads the extension only on a 2xx, and a reload with
+    no restart after it leaves the extension switched off until the next start
+    (docker/README.md), so this one is answered with a 429 and the popup leaves
+    the extension alone: the build mismatch is left to tell its owner. A reload
+    already waiting for its restart covers this one too."""
+    if event.get("type") != "reloading":
+        return False
+    with _lock:
+        last = _last_restart["at"]
+        if _pending_reload["build"] is not None or last is None:
+            return False
+        if time.monotonic() - last >= RESTART_INTERVAL_SECONDS:
+            return False
+    log(f"[{now_iso()}] reloading: refused, the browser was restarted less than "
+        f"{delay_label(RESTART_INTERVAL_SECONDS)} ago and a reload without a restart would leave the "
+        "extension switched off; the popup is told not to reload (docker/README.md)")
+    return True
+
+
 def notify(event):
     """Logs, then relays in the background so the extension never waits."""
     text = describe(event) + build_suffix(event)
@@ -480,6 +502,28 @@ def is_json_content_type(value):
     return kind == "application/json"
 
 
+# The names this notifier is reached by. The extension always posts to
+# 127.0.0.1 (see dockerNotify.ts); a request that names another host is a page
+# whose own name an attacker's DNS answered with 127.0.0.1 (DNS rebinding):
+# the browser then treats the notifier as that page's own origin, so there is no
+# preflight to refuse it and a JSON body is allowed. The Host header is what
+# such a page cannot change.
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
+def is_local_host(value):
+    """True for a Host header that names this machine's loopback (any port), and
+    for no header at all (an HTTP/1.0 client; a browser always sends one)."""
+    if value is None:
+        return True
+    host = value.strip().lower()
+    if host.startswith("["):
+        host = host.split("]")[0] + "]"
+    else:
+        host = host.split(":")[0]
+    return host in LOCAL_HOSTS
+
+
 class Handler(BaseHTTPRequestHandler):
     # One line per request is noise next to the events themselves.
     def log_message(self, fmt, *args):
@@ -500,6 +544,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path.split("?")[0] != "/event":
             self._reply(404, "not found\n")
+            return
+        # Before anything is read: see LOCAL_HOSTS.
+        if not is_local_host(self.headers.get("Host")):
+            self._reply(403, "host not allowed\n")
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -522,6 +570,10 @@ class Handler(BaseHTTPRequestHandler):
         event = {key: event[key] for key in ("type", "store", "title", "message", "url", "build") if event.get(key)}
         if event.get("type") not in EVENT_TYPES:
             event["type"] = "event"
+        # A reload no restart can follow is not welcome (see refuses_reload).
+        if refuses_reload(event):
+            self._reply(429, "no browser restart is available now\n")
+            return
         # Answered before the relays: the extension's fetch must never wait on
         # Telegram.
         self._reply(200, "ok\n")
