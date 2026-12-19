@@ -277,21 +277,24 @@ The entrypoint's line and the extension's, both ending in the same N:
 [..] started: Free Game Claimer 4.2.0.200 (code build 200)
 ```
 
-The first comes on every start, the second from the extension's own background
-through the notifier (`started` fires every time the browser wakes the worker).
-The same N means the browser is running this image's code. The first start after
-an update is the other case, and looks like this:
+The first comes once, at the container's start (the entrypoint prints it before
+its loop, so a restart of the browser inside the container does not repeat it),
+the second from the extension's own background through the notifier (`started`
+fires every time the browser wakes the worker). The same N means the browser is
+running this image's code. The first start after an update is the other case, and
+looks like this:
 
 ```
-[..] extension 4.2.0.150 (image build 150)
+[..] extension 4.2.0.150 (image build 150)                     <- once, at the container's start
 [..] started: Free Game Claimer 4.2.0.150 (code build 100)     <- the profile's older background
 [..] BUILD MISMATCH: the browser runs the background of code build 100, but this image is build 150: …
 [..] BUILD MISMATCH: telling its owner only if it is still there in 5 min (docker/README.md)
-[..] reloading: the background runs code build 100, the popup is build 150: reloading the extension (attempt 1 of 2)
+[..] reloading: docker: the background runs code build 100, the popup is build 150: reloading the extension (attempt 1 of 2)
 [..] reloading: waiting 15 s for the background of this image before the browser is started again (docker/README.md)
 [..] restarting Chromium: the extension was reloaded for build 150 and its background did not come back in 15 s; asking the entrypoint to start the browser again, which registers the one in this image (docker/README.md)
+[..] restarting Chromium: the extension was reloaded for build 150 and this Chromium registers the new background only at a start (docker/README.md)
 [..] closing Chromium so the profile is saved
-[..] extension 4.2.0.150 (image build 150)
+[..] opening file:///opt/fgc/home/index.html (the tab that holds the window); the extension opens its popup as the second tab
 [..] started: Free Game Claimer 4.2.0.150 (code build 150)     <- the restart's background
 [..] BUILD MISMATCH cleared: the background was replaced by the one in this image (code build 150); nothing relayed
 ```
@@ -299,12 +302,13 @@ an update is the other case, and looks like this:
 The two `BUILD MISMATCH` lines are the log's, not your phone's: a mismatch that
 the reload and the restart fix within five minutes is never relayed. To follow one
 update through the log, read it top to bottom: `image build N` (the image that just
-started), `code build N` (what the browser was running before), the two
-`BUILD MISMATCH` lines, the `reloading:` pair, the `restarting Chromium:` line with
-its `closing Chromium so the profile is saved`, and then the second `extension …
-(image build N)` / `started … (code build N)` pair, this time with both numbers the
-same, closed by `BUILD MISMATCH cleared`. A reload that the browser managed by
-itself would show `reloading: the background of this image came back by itself …;
+started, the only line of its kind), `code build N` (what the browser was running
+before), the two `BUILD MISMATCH` lines, the `reloading:` pair, the two
+`restarting Chromium:` lines with the `closing Chromium so the profile is saved`
+between them, and then `started … (code build N)` with the image's own number,
+closed by `BUILD MISMATCH cleared`. The restart shows no `extension …` line of its
+own: that one belongs to the container's start. A reload that the browser managed
+by itself would show `reloading: the background of this image came back by itself …;
 no restart asked` instead, and no restart. The extension's activity log (in a
 problem report) has the reload itself:
 
