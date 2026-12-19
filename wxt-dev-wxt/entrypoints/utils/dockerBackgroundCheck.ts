@@ -87,11 +87,11 @@ export async function checkBackgroundBuild(deps: Partial<BackgroundCheckDeps> = 
 
         const attempt = (await reloadsFor(dockerBuild)) + 1;
         if (attempt > MAX_RELOADS) {
-            // Counted as well, so the log says this once rather than at every
-            // popup: from here the notifier's "BUILD MISMATCH" is the warning
-            // (docker/notifier.py).
-            await setStorageItem(BACKGROUND_CHECK_KEY, {build: dockerBuild, count: attempt});
+            // Written once, not at every popup: from here the notifier's
+            // "BUILD MISMATCH" is the warning (docker/notifier.py), and the
+            // record of the spent reloads stays as the last one left it.
             if (attempt === MAX_RELOADS + 1) {
+                await setStorageItem(BACKGROUND_CHECK_KEY, {build: dockerBuild, count: attempt});
                 await logActivity(`docker: the background ${describeRunning(running)}, the popup is build ${dockerBuild}: no reload left for this build (docker/README.md)`);
             }
             return;

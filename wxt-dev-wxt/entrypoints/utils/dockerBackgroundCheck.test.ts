@@ -183,6 +183,27 @@ describe('checkBackgroundBuild', () => {
         expect((await readActivityLog()).map((entry) => entry.text)).toEqual(log);
     });
 
+    it('writes the spent count once, not at every popup that opens', async () => {
+        const { checkBackgroundBuild, MAX_RELOADS } = await loadPopup('200');
+        backgroundAnswers({ build: '100' });
+        // Both reloads of this build are gone.
+        await setStorageItem('dockerBackgroundCheck', { build: '200', count: MAX_RELOADS });
+        const { options, reload } = deps();
+
+        await checkBackgroundBuild(options);
+        const spent = await reloadRecord();
+        expect(reload).not.toHaveBeenCalled();
+        expect(spent).toEqual({ build: '200', count: MAX_RELOADS + 1 });
+
+        // The popup opened again (the tab that holds the window, the browser's
+        // next start): nothing is left to try, so nothing is written. The record
+        // stays the one the last reload left, and the log keeps its one line.
+        await checkBackgroundBuild(options);
+        await checkBackgroundBuild(options);
+        expect(await reloadRecord()).toEqual(spent);
+        expect((await readActivityLog()).filter((entry) => entry.text.includes('no reload left')).length).toBe(1);
+    });
+
     it('counts a reload per build, so a new image starts its own count', async () => {
         const { checkBackgroundBuild } = await loadPopup('200');
         backgroundAnswers({ build: '100' });
