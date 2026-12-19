@@ -86,7 +86,7 @@ class Collector:
 class Notifier:
     """The notifier itself, as the entrypoint starts it."""
 
-    def __init__(self, build_file, webhook_url, mismatch_delay="1"):
+    def __init__(self, build_file, webhook_url, mismatch_delay="1", restart_delay="1", restart_interval="600"):
         self.port = free_port()
         self.url = "http://127.0.0.1:%d/event" % self.port
         # mkstemp's own descriptor, closed here: on Windows the file cannot be
@@ -100,9 +100,12 @@ class Notifier:
                    NOTIFY_EVENTS="claimed,needs_user",
                    FGC_BUILD_FILE=build_file,
                    FGC_BUILD_MISMATCH_DELAY=mismatch_delay,
+                   FGC_RELOAD_RESTART_DELAY=restart_delay,
+                   FGC_RELOAD_RESTART_INTERVAL=restart_interval,
                    NOTIFY_WEBHOOK_URL=webhook_url)
-        # A test never talks to Telegram.
-        for secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        # A test never talks to Telegram, and never signals anything: the
+        # entrypoint's pid is what SIGUSR1 goes to (docker/entrypoint.sh).
+        for secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "FGC_ENTRYPOINT_PID"):
             env.pop(secret, None)
         self.log = open(self.log_path, "w", encoding="utf-8")
         self.process = subprocess.Popen([sys.executable, NOTIFIER], env=env,
@@ -161,6 +164,13 @@ class Notifier:
             event["build"] = build
         self.send(event)
 
+    def reloading(self, build):
+        """The popup's notice, sent just before it reloads the extension (see
+        dockerBackgroundCheck.ts)."""
+        self.send({"type": "reloading", "build": build,
+                   "message": "docker: the background runs code build 100, the popup is build "
+                              + build + ": reloading the extension (attempt 1 of 2)"})
+
     def stop(self):
         self.process.terminate()
         try:
@@ -188,8 +198,9 @@ class BuildCheckTest(unittest.TestCase):
                 handle.write("%s\n" % build)
         return path
 
-    def notifier(self, build_file, mismatch_delay="1"):
-        notifier = Notifier(build_file, self.collector.url, mismatch_delay).start()
+    def notifier(self, build_file, mismatch_delay="1", restart_delay="1", restart_interval="600"):
+        notifier = Notifier(build_file, self.collector.url, mismatch_delay,
+                            restart_delay, restart_interval).start()
         self.addCleanup(notifier.stop)
         return notifier
 
@@ -283,6 +294,53 @@ class BuildCheckTest(unittest.TestCase):
         self.assertIn("build 200", alert["text"])
         self.assertEqual(len(self.collector.of_type("needs_user")), 1)
         self.assertIn("BUILD MISMATCH after 2 s", notifier.output())
+
+    # The popup reloads the extension before it knows whether the reload works
+    # on its own (dockerBackgroundCheck.ts). In this Chromium it does not, so the
+    # browser has to start again: that request is what the entrypoint gets, and
+    # it is the whole point of the event.
+    def test_a_reload_asks_for_a_browser_restart(self):
+        notifier = self.notifier(self.build_file(200), restart_delay="1")
+
+        notifier.reloading("200")
+        notifier.wait_for("restarting Chromium")
+        self.settle()
+
+        output = notifier.output()
+        self.assertIn("the extension was reloaded for build 200", output)
+        self.assertEqual(output.count("restarting Chromium"), 1)
+        # Nothing leaves the container for it: `reloading` is not one of the
+        # relayed types by default (NOTIFY_EVENTS=claimed,needs_user).
+        self.assertEqual(self.collector.posts, [])
+
+    # A browser that manages the reload by itself would announce the image's
+    # background well inside the wait, and then there is nothing to restart.
+    def test_a_reload_the_new_background_catches_up_to_needs_no_restart(self):
+        notifier = self.notifier(self.build_file(200), restart_delay="2")
+
+        notifier.reloading("200")
+        notifier.wait_for("reloading: waiting")
+        notifier.started("200")
+        notifier.wait_for("came back by itself")
+        time.sleep(2.5)
+
+        self.assertNotIn("restarting Chromium", notifier.output())
+        self.assertEqual(self.collector.posts, [])
+
+    # A browser that cannot be got into a restart loop: the second reload of the
+    # same ten minutes gets a line in the log instead.
+    def test_a_second_reload_within_the_interval_is_refused(self):
+        notifier = self.notifier(self.build_file(200), restart_delay="1", restart_interval="600")
+
+        notifier.reloading("200")
+        notifier.wait_for("restarting Chromium")
+        notifier.reloading("200")
+        notifier.wait_for("restart: refused")
+        self.settle()
+
+        output = notifier.output()
+        self.assertEqual(output.count("restarting Chromium"), 1)
+        self.assertIn("the browser was restarted less than 10 min ago", output)
 
     def test_without_a_build_file_nothing_is_compared(self):
         missing = self.build_file()

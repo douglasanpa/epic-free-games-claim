@@ -19,18 +19,29 @@ and no secret is ever printed.
 The `started` event also carries the build number of the image its code came
 from. Chromium keeps an unpacked extension's service worker registered in the
 profile, so a browser can go on running an older background than the image
-ships; the extension's popup notices and reloads the extension, which swaps the
-background a second or two after the browser starts. This notifier knows the
-image's own build number (the file the Dockerfile writes) and, when the two
-differ, says so in the log at once but lets its owner know only if the mismatch
-is still there BUILD_MISMATCH_DELAY_SECONDS later: the reload is not a problem,
-and a notice about it would be noise (docker/README.md).
+ships. This notifier knows the image's own build number (the file the Dockerfile
+writes) and, when the two differ, says so in the log at once but lets its owner
+know only if the mismatch is still there BUILD_MISMATCH_DELAY_SECONDS later: the
+popup's reload of the extension may be about to fix it, and a notice about it
+would be noise (docker/README.md).
+
+That reload arrives here as a `reloading` event (dockerBackgroundCheck.ts),
+because a reload on its own is only half of it: in this Chromium it unregisters
+the older background and leaves the unpacked extension switched off until the
+next start, so the browser has to start again for the image's background to be
+registered (measured). The notifier waits FGC_RELOAD_RESTART_DELAY seconds for a
+`started` carrying this image's build -- one is what a browser that manages the
+reload by itself would send, and then nothing more is needed -- and otherwise
+asks the container's entrypoint (FGC_ENTRYPOINT_PID, SIGUSR1) to restart the
+browser. At most one restart every FGC_RELOAD_RESTART_INTERVAL seconds.
+`reloading` is not relayed by default (NOTIFY_EVENTS).
 
 Standard library only: python3 is all the image installs for this.
 """
 
 import json
 import os
+import signal
 import threading
 import time
 import urllib.error
@@ -70,6 +81,42 @@ def read_mismatch_delay(raw):
 # the wait in seconds, for tests.
 BUILD_MISMATCH_DELAY_SECONDS = read_mismatch_delay(os.environ.get("FGC_BUILD_MISMATCH_DELAY"))
 
+
+def read_seconds(raw, default):
+    """`raw` as a number of seconds, or `default` for anything else: a typo in
+    an environment variable must not cost the container its notifier."""
+    try:
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return float(default)
+    return seconds if seconds >= 0 else float(default)
+
+
+# How long the notifier waits, after the popup's reload, for the background of
+# this image to announce itself before it asks for a browser restart (see
+# check_reload). FGC_RELOAD_RESTART_DELAY sets it in seconds, for tests.
+RESTART_DELAY_SECONDS = read_seconds(os.environ.get("FGC_RELOAD_RESTART_DELAY"), 15)
+
+# At most one browser restart in this long, so a container stuck in a cycle of
+# reloads cannot restart the browser over and over. FGC_RELOAD_RESTART_INTERVAL
+# sets it in seconds, for tests.
+RESTART_INTERVAL_SECONDS = read_seconds(os.environ.get("FGC_RELOAD_RESTART_INTERVAL"), 10 * 60)
+
+# The entrypoint's pid: it exports FGC_ENTRYPOINT_PID and traps SIGUSR1, which
+# interrupts its wait and makes it start the browser again (docker/entrypoint.sh).
+def read_pid(raw):
+    try:
+        pid = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 0
+    return pid if pid > 0 else 0
+
+
+ENTRYPOINT_PID = read_pid(os.environ.get("FGC_ENTRYPOINT_PID"))
+
+# Windows has no SIGUSR1, and the tests run there too. The container is Linux.
+RESTART_SIGNAL = getattr(signal, "SIGUSR1", None)
+
 # Telegram's own limit for one message, less room for the ellipsis.
 TELEGRAM_MAX_CHARS = 4000
 
@@ -77,7 +124,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 WEBHOOK_URL = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
 
-EVENT_TYPES = ("started", "claimed", "needs_user", "run_finished")
+EVENT_TYPES = ("started", "claimed", "needs_user", "run_finished", "reloading")
 
 # The types that go to Telegram and the webhook (stdout gets them all).
 DEFAULT_NOTIFY_EVENTS = "claimed,needs_user"
@@ -107,6 +154,14 @@ _lock = threading.Lock()
 # image's clears it: that is the popup's reload, the mismatch over.
 _pending_mismatch = {"alert": None}
 
+# The popup's reload waiting out RESTART_DELAY_SECONDS, as the build it was for
+# (None when nothing is waiting). A `started` whose build is this image's clears
+# it: the reload put the new background in place by itself.
+_pending_reload = {"build": None}
+
+# time.monotonic() of the last restart asked for (see ask_for_restart).
+_last_restart = {"at": None}
+
 
 def log(line):
     print(line, flush=True)
@@ -132,6 +187,7 @@ def describe(event):
         "claimed": "claimed",
         "needs_user": "needs you",
         "run_finished": "run finished",
+        "reloading": "reloading",
     }.get(kind, kind)
     parts = [one_line(event[key]) for key in ("store", "title", "message") if event.get(key)]
     return f"{label}: {': '.join(parts)}" if parts else label
@@ -173,15 +229,23 @@ def build_mismatch_event(event):
     build = one_line(event.get("build") or "", 32)
     if build == IMAGE_BUILD:
         return None
-    running = (f"the browser runs the background of code build {build}" if build
-               else "the browser did not say which build its background is")
+    if build:
+        running = f"the browser runs the background of code build {build}"
+        # What to do: the reload and the restart of this image were not enough.
+        fix = ("Restart the container; if the two still disagree, the browser is not taking this "
+               "image's code and docker/README.md has what to check")
+    else:
+        # The background of a profile from before this image: it does not know
+        # the question, and nothing has asked it either, because a background
+        # that old does not open the popup by itself. One popup is all it takes.
+        running = ("the browser did not say which build its background is, so the profile's background "
+                   "predates this image and its popup was never opened")
+        fix = ("open the popup once with `docker exec <container> fgc-open-popup`, or over noVNC, and "
+               "this image's background comes in by itself (docker/README.md)")
     return {
         "type": "needs_user",
         "store": BUILD_ALERT_STORE,
-        "message": f"{running}, but this image is build {IMAGE_BUILD}: the popup's reload of the "
-                   "extension did not put this image's code in place. Restart the container; if the "
-                   "two still disagree, the browser is not taking this image's code and "
-                   "docker/README.md has what to check",
+        "message": f"{running}, but this image is build {IMAGE_BUILD}: {fix}",
     }
 
 
@@ -312,6 +376,83 @@ def check_build(event):
         note_build_mismatch(alert)
     else:
         clear_build_mismatch(event)
+        clear_pending_reload(event)
+
+
+def ask_for_restart(build):
+    """Asks the entrypoint to start the browser again, which is what registers
+    the background on the disk once the popup's reload has unregistered it (see
+    check_reload). At most one restart per RESTART_INTERVAL_SECONDS; a refusal is
+    a line in the log, and so is a request that could not be sent."""
+    with _lock:
+        last = _last_restart["at"]
+        if last is not None and time.monotonic() - last < RESTART_INTERVAL_SECONDS:
+            log(f"[{now_iso()}] restart: refused, the browser was restarted less than "
+                f"{delay_label(RESTART_INTERVAL_SECONDS)} ago (docker/README.md)")
+            return
+        _last_restart["at"] = time.monotonic()
+    log(f"[{now_iso()}] restarting Chromium: the extension was reloaded for build {build} and its background "
+        f"did not come back in {delay_label(RESTART_DELAY_SECONDS)}; asking the entrypoint to start the "
+        "browser again, which registers the one in this image (docker/README.md)")
+    if not ENTRYPOINT_PID:
+        log(f"[{now_iso()}] restart: FGC_ENTRYPOINT_PID is not set, so nothing was asked; restart the "
+            "container by hand (docker/README.md)")
+        return
+    if RESTART_SIGNAL is None:
+        log(f"[{now_iso()}] restart: this system has no SIGUSR1, so nothing was asked; restart the "
+            "container by hand (docker/README.md)")
+        return
+    try:
+        os.kill(ENTRYPOINT_PID, RESTART_SIGNAL)
+    except OSError as error:
+        log(f"[{now_iso()}] restart: the request could not be sent ({describe_error(error)}); restart the "
+            "container by hand (docker/README.md)")
+
+
+def wait_out_reload(build):
+    """Sleeps RESTART_DELAY_SECONDS, then asks for the restart unless the
+    background of this image came back meanwhile."""
+    time.sleep(RESTART_DELAY_SECONDS)
+    with _lock:
+        if _pending_reload["build"] != build:
+            return
+        _pending_reload["build"] = None
+    ask_for_restart(build)
+
+
+def check_reload(event):
+    """The popup is about to reload the extension, because the browser runs an
+    older background (dockerBackgroundCheck.ts). That reload unregisters the old
+    service worker and, in this Chromium, also leaves the unpacked extension
+    switched off, so a new browser start is what registers the image's background
+    (measured, docker/README.md). The wait is what a browser that manages the
+    reload by itself would use: its `started` arrives well inside it."""
+    if event.get("type") != "reloading":
+        return
+    build = one_line(event.get("build") or "", 32)
+    if IMAGE_BUILD and build != IMAGE_BUILD:
+        log(f"[{now_iso()}] reloading: the popup says code build {build or 'nothing'}, but this image is "
+            f"build {IMAGE_BUILD}: no restart asked (docker/README.md)")
+        return
+    with _lock:
+        if _pending_reload["build"] is not None:
+            return
+        _pending_reload["build"] = build
+    log(f"[{now_iso()}] reloading: waiting {delay_label(RESTART_DELAY_SECONDS)} for the background of this "
+        "image before the browser is started again (docker/README.md)")
+    threading.Thread(target=wait_out_reload, args=(build,), daemon=True).start()
+
+
+def clear_pending_reload(event):
+    """A `started` whose build is this image's: the reload put the new background
+    in place by itself, so no restart is needed."""
+    with _lock:
+        build = _pending_reload["build"]
+        if build is None:
+            return
+        _pending_reload["build"] = None
+    log(f"[{now_iso()}] reloading: the background of this image came back by itself (code build "
+        f"{one_line(event.get('build') or '', 32)}); no restart asked")
 
 
 def notify(event):
@@ -323,6 +464,7 @@ def notify(event):
     log(f"[{now_iso()}] {text}")
     relay(event, text)
     check_build(event)
+    check_reload(event)
 
 
 def is_json_content_type(value):
@@ -405,6 +547,10 @@ def main():
     if IMAGE_BUILD:
         log(f"build check: a mismatch waits {delay_label(BUILD_MISMATCH_DELAY_SECONDS)} for the "
             "popup's reload before its owner hears about it")
+    log(f"reload: the browser is started again {delay_label(RESTART_DELAY_SECONDS)} after the popup's "
+        f"reload, at most once every {delay_label(RESTART_INTERVAL_SECONDS)}"
+        + ("" if ENTRYPOINT_PID and RESTART_SIGNAL else
+           " (the entrypoint cannot be asked here: FGC_ENTRYPOINT_PID unset or no SIGUSR1)"))
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 
