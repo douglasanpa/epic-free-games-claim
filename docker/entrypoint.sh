@@ -45,6 +45,11 @@ SHORT_LIFE_SECONDS=10
 CHROMIUM_LOG_MAX_BYTES=$((10 * 1024 * 1024))
 
 STOPPING=0
+# Set when the notifier asked for a browser restart (SIGUSR1, see
+# request_restart): the extension was reloaded for a new build and the background
+# on the disk is only registered by a new start (docker/README.md).
+RESTART_REQUESTED=0
+RESTART_BUILD=""
 # Set when Chromium refused to start with its sandbox (a container without
 # CAP_SYS_ADMIN, which is the default): the next attempts use --no-sandbox.
 # CHROMIUM_NO_SANDBOX skips the attempt entirely (1) or forbids the fallback
@@ -62,6 +67,13 @@ WATCHED_PIDS=()
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"; }
 die() { log "error: $*"; exit 1; }
+
+# The build number in $BUILD_FILE, or nothing: the image's own, which the
+# notifier compares with what the browser's background says it is.
+image_build() {
+  [ -f "$BUILD_FILE" ] || return 0
+  tr -d '[:space:]' <"$BUILD_FILE" 2>/dev/null
+}
 
 # The tab that holds the browser's window (see the loop below), written on every
 # start because the popup's address carries the extension id, which follows
@@ -145,7 +157,7 @@ PY
 )
   build=""
   if [ -f "$BUILD_FILE" ]; then
-    build=$(tr -d '[:space:]' <"$BUILD_FILE" 2>/dev/null)
+    build=$(image_build)
   fi
   if [ -n "$build" ]; then
     log "extension $version (image build $build)"
@@ -185,6 +197,16 @@ shutdown() {
   exit "$code"
 }
 trap 'shutdown 0' SIGTERM SIGINT
+
+# The notifier's request for a browser restart (docker/notifier.py sends SIGUSR1
+# once the popup's reload of the extension did not bring the image's background
+# back by itself). A signal handler can only raise the flag: SIGUSR1 interrupts
+# `wait` (see wait_for_exit), so the loop below reads it at once.
+request_restart() {
+  RESTART_REQUESTED=1
+  RESTART_BUILD=$(image_build)
+}
+trap 'request_restart' SIGUSR1
 
 start_display() {
   local number="${DISPLAY#:}"
@@ -272,10 +294,12 @@ HTML
 }
 
 start_notifier() {
-  # Started before the browser, so its first event has somewhere to go.
-  NOTIFY_PORT="$NOTIFY_PORT" python3 /opt/fgc/notifier.py &
+  # Started before the browser, so its first event has somewhere to go. This
+  # script's own pid goes with it: SIGUSR1 asks for a browser restart (see
+  # request_restart), and the notifier is the one that decides when.
+  FGC_ENTRYPOINT_PID=$$ NOTIFY_PORT="$NOTIFY_PORT" python3 /opt/fgc/notifier.py &
   NOTIFIER_PID=$!
-  log "notifier on http://127.0.0.1:$NOTIFY_PORT/event"
+  log "notifier on http://127.0.0.1:$NOTIFY_PORT/event (restarts the browser on request, pid $$)"
 }
 
 # A previous run left these when the container stopped without closing
@@ -361,13 +385,24 @@ helper_name() {
 # WENT_PID. The helpers are watched beside the browser: a container without its
 # display, its VNC view or its notifier can't do its job, and nothing in here
 # can bring one back, so the loop closes the browser and exits instead (see
-# below). A SIGTERM interrupts this wait, as it interrupts `wait`.
+# below). A SIGTERM interrupts this wait, as it interrupts `wait`; so does the
+# notifier's SIGUSR1, which is why the flag is looked at again after every
+# wake-up: one that arrives while the browser is starting would otherwise wait
+# for the browser to exit before anyone noticed it.
 wait_for_exit() {
-  local gone=""
-  wait -n -p gone "$CHROMIUM_PID" "${WATCHED_PIDS[@]}"
-  local status=$?
-  WENT_PID="${gone:-$CHROMIUM_PID}"
-  return "$status"
+  local gone status
+  while :; do
+    [ "$RESTART_REQUESTED" = "1" ] && { WENT_PID="$CHROMIUM_PID"; return 129; }
+    [ "$STOPPING" = "1" ] && { WENT_PID="$CHROMIUM_PID"; return 129; }
+    gone=""
+    wait -n -p gone "$CHROMIUM_PID" "${WATCHED_PIDS[@]}"
+    status=$?
+    WENT_PID="${gone:-$CHROMIUM_PID}"
+    # Nothing is named: the wait was interrupted by a signal, not by a process,
+    # and `gone` is not even set (set -u, hence the :-).
+    [ -z "${gone:-}" ] && continue
+    return "$status"
+  done
 }
 
 log_extension_version
@@ -409,6 +444,17 @@ while [ "$STOPPING" = "0" ]; do
   wait_for_exit
   code=$?
   [ "$STOPPING" = "1" ] && break
+  if [ "$RESTART_REQUESTED" = "1" ]; then
+    # The notifier's request, not a crash: the popup reloaded the extension for
+    # a new build and this Chromium only registers the background on the disk at
+    # a start (docker/README.md). The browser closes calmly, as it does for a
+    # stop signal, and the loop's next pass starts it the ordinary way. The
+    # container stays up and no helper failed, so neither is reported.
+    RESTART_REQUESTED=0
+    log "restarting Chromium: the extension was reloaded for build ${RESTART_BUILD:-an unknown one} and this Chromium registers the new background only at a start (docker/README.md)"
+    close_chromium
+    continue
+  fi
   if [ "$WENT_PID" != "$CHROMIUM_PID" ]; then
     # What the browser needs beside it is gone, and nothing here restarts it.
     # The browser closes calmly, the same way a stop signal closes it, and the
