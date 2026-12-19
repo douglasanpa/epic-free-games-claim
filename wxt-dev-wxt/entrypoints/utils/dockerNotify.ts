@@ -12,7 +12,7 @@ import { epicProductKey } from "@/entrypoints/utils/epicGames.ts";
 // A store build is untouched: the Docker build sets WXT_DOCKER=1, and nothing
 // here does anything without it. Nothing in here decides anything about a
 // claim — a failed or missing notifier is swallowed.
-export type DockerEventType = "started" | "claimed" | "needs_user" | "run_finished";
+export type DockerEventType = "started" | "claimed" | "needs_user" | "run_finished" | "reloading";
 
 export interface DockerEvent {
     type: DockerEventType;
@@ -54,6 +54,37 @@ export function dockerNotify(event: DockerEvent): void {
         }).catch(() => undefined);
     } catch {
         // No notifier, no problem.
+    }
+}
+
+// How long the "reloading" event waits for the notifier's answer: it has to
+// come back before the popup closes itself (dockerBackgroundCheck.ts).
+export const NOTIFIER_ANSWER_TIMEOUT_MS = 3_000;
+
+// The one event whose answer matters. `reloading` tells the notifier that the
+// popup is about to reload the extension, and the notifier asks the container's
+// entrypoint to restart the browser, which is what gets the image's background
+// into place (docker/notifier.py, docker/README.md). Only a 2xx means it heard:
+// a reload without it leaves the extension switched off until the next browser
+// start, so the caller waits, at most NOTIFIER_ANSWER_TIMEOUT_MS, and does not
+// reload otherwise. Never throws: false is every other outcome.
+export async function dockerNotifyAndWait(event: DockerEvent, timeoutMs = NOTIFIER_ANSWER_TIMEOUT_MS): Promise<boolean> {
+    if (!isDockerBuild) return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(DOCKER_NOTIFIER_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(event),
+            signal: controller.signal,
+        });
+        return response.ok;
+    } catch {
+        // A notifier that is down, refused the event or was too slow.
+        return false;
+    } finally {
+        clearTimeout(timer);
     }
 }
 

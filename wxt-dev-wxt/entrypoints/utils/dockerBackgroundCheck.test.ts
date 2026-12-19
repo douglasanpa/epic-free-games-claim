@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
 import { getStorageItem, setStorageItem } from '@/entrypoints/hooks/useStorage';
 import { readActivityLog } from '@/entrypoints/utils/activityLog';
+import type { BackgroundCheckDeps } from '@/entrypoints/utils/dockerBackgroundCheck';
 
 // The popup's build check (see dockerBackgroundCheck.ts). WXT_DOCKER and
 // WXT_DOCKER_BUILD are read once, when dockerNotify.ts loads, so each case
@@ -23,19 +24,26 @@ function backgroundAnswers(answer: unknown) {
     return vi.spyOn(fakeBrowser.runtime, 'sendMessage').mockResolvedValue(answer as never);
 }
 
-function deps() {
+// The notifier's answer to the "reloading" event: only a 2xx is true
+// (dockerNotify.ts's dockerNotifyAndWait).
+function notifierAnswers(answered = true) {
+    return vi.fn(async () => answered);
+}
+
+function deps(answered = true) {
     const sleeps: number[] = [];
     const reload = vi.fn();
-    return {
-        sleeps,
-        reload,
-        options: {
-            sleep: async (ms: number) => {
-                sleeps.push(ms);
-            },
-            reload,
+    const notify = notifierAnswers(answered);
+    // Typed as the check's own deps, so a case can replace any of them with a
+    // plain function that records what it was asked.
+    const options: Partial<BackgroundCheckDeps> = {
+        sleep: async (ms: number) => {
+            sleeps.push(ms);
         },
+        reload,
+        notify,
     };
+    return { sleeps, reload, notify, options };
 }
 
 const reloadRecord = () => getStorageItem<{ build: string; count: number }>('dockerBackgroundCheck');
@@ -80,6 +88,63 @@ describe('checkBackgroundBuild', () => {
         // The owner's log says which two builds and which attempt (docker/README.md).
         expect((await reloadLines()).map((entry) => entry.text)).toEqual([
             'docker: the background runs code build 100, the popup is build 200: reloading the extension (attempt 1 of 2)',
+        ]);
+    });
+
+    it('tells the notifier before reloading, and reloads only after its 2xx', async () => {
+        const { checkBackgroundBuild } = await loadPopup('200');
+        backgroundAnswers({ build: '100' });
+        const order: string[] = [];
+        const { options } = deps();
+
+        // The reload closes the popup, so the notifier has to hear first: it is
+        // the one that asks the container to restart the browser
+        // (docker/notifier.py), and a reload without that leaves the extension
+        // switched off.
+        options.notify = async (event) => {
+            order.push(`notifier heard ${event.type} for build ${event.build}`);
+            return true;
+        };
+        options.reload = () => {
+            order.push('reloaded');
+        };
+
+        await checkBackgroundBuild(options);
+
+        expect(order).toEqual(['notifier heard reloading for build 200', 'reloaded']);
+    });
+
+    it('sends the two builds in the reloading event, as the log says them', async () => {
+        const { checkBackgroundBuild } = await loadPopup('200');
+        backgroundAnswers({ build: '100' });
+        const { options, notify } = deps();
+
+        await checkBackgroundBuild(options);
+
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify).toHaveBeenCalledWith({
+            type: 'reloading',
+            build: '200',
+            message: 'docker: the background runs code build 100, the popup is build 200: reloading the extension (attempt 1 of 2)',
+        });
+    });
+
+    it('does not reload when the notifier does not answer, and logs why', async () => {
+        const { checkBackgroundBuild } = await loadPopup('200');
+        backgroundAnswers({ build: '100' });
+        // No 2xx: the notifier is down, refused the event or took longer than
+        // the wait (dockerNotifyAndWait).
+        const { options, reload, notify } = deps(false);
+
+        await checkBackgroundBuild(options);
+
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        // No attempt counted: nothing was reloaded, so the next popup tries
+        // again, and until then the notifier's "BUILD MISMATCH" is the warning.
+        expect(await reloadRecord()).toBeNull();
+        expect((await readActivityLog()).map((entry) => entry.text)).toEqual([
+            'docker: the background runs code build 100, the popup is build 200: the notifier did not answer, so the extension was not reloaded; without the browser restart it asks for, a reload would leave it switched off (docker/README.md)',
         ]);
     });
 

@@ -88,6 +88,53 @@ describe('dockerNotify in the Docker build', () => {
         expect(dockerBuild).toBe('');
     });
 
+    // The one event whose answer the caller waits for: the popup reloads the
+    // extension only when the notifier heard, because the reload alone leaves
+    // this Chromium's extension switched off (docker/notifier.py).
+    it('reports the notifier\'s 2xx for the "reloading" event', async () => {
+        const fetchSpy = vi.fn(() => Promise.resolve(new Response('ok')));
+        vi.stubGlobal('fetch', fetchSpy);
+        const { dockerNotifyAndWait, DOCKER_NOTIFIER_URL } = await loadAsDockerBuild([]);
+
+        const answered = await dockerNotifyAndWait({ type: 'reloading', build: '200', message: 'the popup is build 200' });
+
+        expect(answered).toBe(true);
+        const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+        expect(url).toBe(DOCKER_NOTIFIER_URL);
+        expect(JSON.parse(String(init.body))).toEqual({
+            type: 'reloading',
+            build: '200',
+            message: 'the popup is build 200',
+        });
+    });
+
+    it('says no to an answer that is not a 2xx', async () => {
+        vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('busy', { status: 503 }))));
+        const { dockerNotifyAndWait } = await loadAsDockerBuild([]);
+        expect(await dockerNotifyAndWait({ type: 'reloading', build: '200' })).toBe(false);
+    });
+
+    it('says no to a notifier that never answers, after the wait', async () => {
+        vi.useFakeTimers();
+        try {
+            // A notifier that took the request and went quiet: only the abort
+            // ends this fetch.
+            const fetchSpy = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+                init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+            }));
+            vi.stubGlobal('fetch', fetchSpy);
+            const { dockerNotifyAndWait, NOTIFIER_ANSWER_TIMEOUT_MS } = await loadAsDockerBuild([]);
+
+            const answered = dockerNotifyAndWait({ type: 'reloading', build: '200' });
+            await vi.advanceTimersByTimeAsync(NOTIFIER_ANSWER_TIMEOUT_MS);
+
+            expect(await answered).toBe(false);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("names Epic's claimed game by its product key, and sends no query string", async () => {
         const sent = await claimedEvent([SKULL], Platforms.Epic, SKULL_TAB);
         expect(sent).toEqual({
