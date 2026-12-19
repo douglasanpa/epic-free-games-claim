@@ -398,9 +398,10 @@ wait_for_exit() {
     wait -n -p gone "$CHROMIUM_PID" "${WATCHED_PIDS[@]}"
     status=$?
     WENT_PID="${gone:-$CHROMIUM_PID}"
-    # Nothing is named: the wait was interrupted by a signal, not by a process,
-    # and `gone` is not even set (set -u, hence the :-).
-    [ -z "${gone:-}" ] && continue
+    # Nothing is named with status > 128: the wait was interrupted by a signal,
+    # not by a process, and `gone` is not even set (set -u, hence the :-).
+    # Requiring status > 128 avoids a busy-loop if wait -n ever returns 127.
+    [ -z "${gone:-}" ] && [ "$status" -gt 128 ] && continue
     return "$status"
   done
 }
@@ -438,18 +439,25 @@ while [ "$STOPPING" = "0" ]; do
   clear_stale_locks
   write_holder_page "$POPUP_URL"
   log "opening $HOLDER_URL (the tab that holds the window); the extension opens its popup as the second tab"
+  # A request for a restart that arrived while no browser was up (the 5 s before
+  # this start, a failed start's retry, the close below) is about a browser that
+  # is gone: the one started now reads the profile as the reload left it. One
+  # that arrives from here on is for this browser, and wait_for_exit sees it.
+  RESTART_REQUESTED=0
   start_chromium "$HOLDER_URL"
   started=$SECONDS
 
   wait_for_exit
   code=$?
   [ "$STOPPING" = "1" ] && break
-  if [ "$RESTART_REQUESTED" = "1" ]; then
+  if [ "$RESTART_REQUESTED" = "1" ] && [ "$WENT_PID" = "$CHROMIUM_PID" ]; then
     # The notifier's request, not a crash: the popup reloaded the extension for
     # a new build and this Chromium only registers the background on the disk at
     # a start (docker/README.md). The browser closes calmly, as it does for a
     # stop signal, and the loop's next pass starts it the ordinary way. The
-    # container stays up and no helper failed, so neither is reported.
+    # container stays up and no helper failed, so neither is reported. A helper
+    # that went in the same moment (WENT_PID is not the browser) is not this: it
+    # takes the branch below, which ends the container.
     RESTART_REQUESTED=0
     log "restarting Chromium: the extension was reloaded for build ${RESTART_BUILD:-an unknown one} and this Chromium registers the new background only at a start (docker/README.md)"
     close_chromium
