@@ -21,6 +21,12 @@ DATA_DIR="${DATA_DIR:-/data}"
 PROFILE_DIR="$DATA_DIR/profile"
 CHROMIUM_LOG="$DATA_DIR/chromium.log"
 EXTENSION_DIR="${EXTENSION_DIR:-/opt/fgc/extension}"
+# The tab that holds the browser's window (see the loop below): a page this
+# script writes on every start. /opt/fgc is the image's own directory, owned by
+# fgc and writable by the account the browser runs as; /data is the profile and
+# nothing here writes to it. HOLDER_DIR points it somewhere else.
+HOLDER_DIR="${HOLDER_DIR:-/opt/fgc/home}"
+HOLDER_FILE="$HOLDER_DIR/index.html"
 # The build number the image was built with (docker/Dockerfile writes it beside
 # the extension). FGC_BUILD_FILE points it somewhere else, as the notifier's own
 # FGC_BUILD_FILE does.
@@ -57,6 +63,47 @@ WATCHED_PIDS=()
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"; }
 die() { log "error: $*"; exit 1; }
 
+# The tab that holds the browser's window (see the loop below), written on every
+# start because the popup's address carries the extension id, which follows
+# EXTENSION_DIR. A page of the browser's own, not of the extension: neither a
+# claim tab closing itself nor a reload of the extension (which closes every page
+# of the extension) can take the window with it.
+write_holder_page() {
+  local popup_url="$1"
+  mkdir -p "$HOLDER_DIR" || die "cannot write the holder page in $HOLDER_DIR"
+  cat >"$HOLDER_FILE" <<HTML
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Free Game Claimer</title>
+    <style>
+      html { font-family: system-ui, sans-serif; background: #1b1b1f; color: #e8e8ea; }
+      body { margin: 0; padding: 3rem 2rem; line-height: 1.5; }
+      h1 { font-size: 1.5rem; margin: 0 0 1rem; }
+      a { color: #7db6ff; }
+      p { max-width: 34rem; }
+      code { background: #2a2a31; padding: 0 .25rem; border-radius: 3px; }
+    </style>
+  </head>
+  <body>
+    <h1>Free Game Claimer</h1>
+    <p>
+      Leave this tab open. It holds the browser's window: a claim run in progress
+      ends with the window, and nothing resumes it by itself.
+    </p>
+    <p><a href="$popup_url">Open the extension's popup</a></p>
+    <p>
+      The popup is this browser's second tab on every start, and its icon is in the
+      toolbar. If the link above does nothing, paste <code>$popup_url</code> in the
+      address bar.
+    </p>
+  </body>
+</html>
+HTML
+  log "holder page written to $HOLDER_FILE"
+}
+
 # The id Chromium gives an unpacked extension: the first 32 hex digits of the
 # absolute path's SHA-256, with each digit shifted into a-p.
 extension_id() {
@@ -70,10 +117,11 @@ PY
 }
 
 # What the image shipped, and which build of it. Chromium keeps the script of an
-# unpacked extension's service worker in the profile, so the manifest's version
-# is what tells the browser the code changed; the notifier's
-# "started ... (code build N)" is the other half: same N, same code
-# (docker/README.md).
+# unpacked extension's service worker in the profile, so the browser can go on
+# running the first installation's background; the popup reloads the extension
+# when its own build and the background's differ (dockerBackgroundCheck.ts), and
+# the notifier's "started ... (code build N)" is the other half: same N as this
+# line, the browser runs this image (docker/README.md).
 log_extension_version() {
   local version build
   version=$(python3 - "$EXTENSION_DIR/manifest.json" <<'PY'
@@ -246,7 +294,7 @@ rotate_chromium_log() {
 }
 
 start_chromium() {
-  local initial_url="${1:-}"
+  local url
   rotate_chromium_log
   local args=(
     "--user-data-dir=$PROFILE_DIR"
@@ -270,7 +318,11 @@ start_chromium() {
     # loopback, never published.
     args+=("--remote-debugging-port=$CHROMIUM_DEBUG_PORT")
   fi
-  [ -n "$initial_url" ] && args+=("$initial_url")
+  # One tab per address, in this order: the tab that holds the window first, the
+  # extension's popup second.
+  for url in "$@"; do
+    [ -n "$url" ] && args+=("$url")
+  done
 
   if [ "${CHROMIUM_NO_SANDBOX:-}" = "1" ] || [ "$SANDBOX_FALLBACK" = "1" ]; then
     log "starting Chromium (sandbox: off)"
@@ -323,19 +375,22 @@ WATCHED_PIDS=("$XVFB_PID" "$X11VNC_PID" "$WEBSOCKIFY_PID" "$NOTIFIER_PID")
 mkdir -p "$PROFILE_DIR" || die "cannot use $DATA_DIR"
 clear_stale_locks
 
-# The extension's own popup, opened as the browser's first tab on every start:
-# the one tab the extension never closes. Claim tabs are opened in the last
-# focused window and the content script closes each at its end, so without it
-# the last claim tab of a window is also the window's last tab, and Chromium
-# exits when its last window closes (code 0 on Linux) — taking the run in
-# progress with it. It is also where the stores and the schedule are switched
-# on, so the owner should not have to find the puzzle icon over VNC.
+# Two tabs on every start, the tab that holds the window first: the holder page
+# (a local file, written above) and then the extension's own popup, which is
+# where the stores and the schedule are switched on. Claim tabs are opened in the
+# last focused window and the content script closes each at its end, and a reload
+# of the extension closes every page of it (see dockerBackgroundCheck.ts): without
+# a page of the browser's own, the last tab of the window would go with either,
+# Chromium exits when its last window closes (code 0 on Linux) and a reload in the
+# middle of that can leave the extension switched off.
 POPUP_URL="chrome-extension://$(extension_id)/popup.html"
+HOLDER_URL="file://$HOLDER_FILE"
 
 while [ "$STOPPING" = "0" ]; do
   clear_stale_locks
-  log "opening $POPUP_URL (the extension's popup, which stays open)"
-  start_chromium "$POPUP_URL"
+  write_holder_page "$POPUP_URL"
+  log "opening $HOLDER_URL (the tab that holds the window) and $POPUP_URL (the extension's popup)"
+  start_chromium "$HOLDER_URL" "$POPUP_URL"
   started=$SECONDS
 
   wait_for_exit
@@ -356,7 +411,7 @@ while [ "$STOPPING" = "0" ]; do
     # was closed. A claim run in progress ended there and does not come back
     # (the extension's isClaiming record does not stop the next run, and nothing
     # resumes one), so this says so instead of leaving it unexplained.
-    log "code 0 after ${lived}s: most likely its last window was closed. Keep the Free Game Claimer tab open (docker/README.md): the browser is back in 5 s, but a claim run that was going ends here and continues only at the next scheduled time or with Claim now"
+    log "code 0 after ${lived}s: most likely its last window was closed. Keep the tab that holds the window open (docker/README.md): the browser is back in 5 s, but a claim run that was going ends here and continues only at the next scheduled time or with Claim now"
   fi
 
   if [ "$lived" -lt "$SHORT_LIFE_SECONDS" ] && [ "$code" != "0" ] && [ "$SANDBOX_FALLBACK" = "0" ]; then
