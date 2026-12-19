@@ -33,13 +33,34 @@ print(''.join(chr(ord('a') + int(digit, 16)) for digit in digest))
 PY
 }
 
-# A browser to hand the address to, or nothing to do: a start of its own would
-# run this profile without the extension.
-if ! pgrep -f '[c]hromium.*--load-extension' >/dev/null; then
-  echo "fgc-open-popup: no browser is running in this container, so there is no popup to open: docker logs <container> has the entrypoint's reason (docker/README.md)" >&2
-  exit 1
-fi
+# A browser to hand the address to, or nothing to do. A second start of the binary
+# only hands an address over when the first one holds the profile; when nothing
+# does (the browser is closing for a restart, or between two of its starts) it
+# becomes the browser itself: a window on this display, on this profile, loaded
+# without the extension (the entrypoint's flags are not here), which the
+# entrypoint knows nothing about. So the profile has to be held now, by a live
+# process that is the entrypoint's browser. Chromium marks it with SingletonLock,
+# a symlink whose target is "<hostname>-<pid>".
+browser_holds_the_profile() {
+  local target host pid command
+  target=$(readlink "$PROFILE_DIR/SingletonLock" 2>/dev/null) || return 1
+  host="${target%-*}"
+  pid="${target##*-}"
+  [ "$host" = "$(uname -n)" ] || return 1
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  # The handoff socket must also exist (a browser closing for a restart removes
+  # it, and a freshly started one creates it before SingletonLock).
+  [ -S "$PROFILE_DIR/SingletonSocket" ] || return 1
+  command=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || return 1
+  case "$command" in
+    *"--user-data-dir=$PROFILE_DIR"*"--load-extension="*|*"--load-extension="*"--user-data-dir=$PROFILE_DIR"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
+# Worked out before the check, so nothing slow sits between it and the start.
 POPUP_URL="chrome-extension://$(extension_id)/popup.html"
 args=("--user-data-dir=$PROFILE_DIR")
 # This start only hands an address over, so its own sandbox buys nothing; in a
@@ -47,5 +68,10 @@ args=("--user-data-dir=$PROFILE_DIR")
 # CHROMIUM_NO_SANDBOX=0 is honoured anyway.
 [ "${CHROMIUM_NO_SANDBOX:-}" = "0" ] || args+=("--no-sandbox")
 
+if ! browser_holds_the_profile; then
+  echo "fgc-open-popup: the browser is not holding the profile (it is not running, or it is restarting), so there is nobody to hand the popup to; a start of its own would run the profile without the extension. Try again in a few seconds; docker logs <container> has the entrypoint's side (docker/README.md)" >&2
+  exit 1
+fi
+
 echo "fgc-open-popup: asking the running browser for $POPUP_URL"
-"$CHROMIUM_BIN" "${args[@]}" "$POPUP_URL"
+exec "$CHROMIUM_BIN" "${args[@]}" "$POPUP_URL"
