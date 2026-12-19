@@ -243,6 +243,30 @@ const CLAIM_STOP_NOTES: Record<ClaimStop, string> = {
   "list only": "stopped because list-only mode was switched on",
 };
 
+// Docker builds only (see dockerNotify.ts): the extension's popup, as the tab
+// its owner switches the stores and the schedule on in — and the page that asks
+// the background which build it is and reloads the extension when it is an
+// older one (see dockerBackgroundCheck.ts). Chromium answers "This page has been
+// blocked by Chromium" to a chrome-extension:// address on its own command line
+// when it arrives before the extension is loaded, which is what the container's
+// start is, so the entrypoint opens the tab that holds the window
+// (docker/entrypoint.sh) and this opens the popup a moment later. Never throws:
+// without it the container has one tab still, and a claim run's end cannot
+// leave the browser without a window.
+//
+// A function of its own, not a method of `background`: the store build's
+// minifier drops a function nothing calls, and keeps every method of the object
+// (the store bundle is the same bytes as before this existed).
+async function openPopupTab() {
+  try {
+    const url = browser.runtime.getURL("/popup.html");
+    if ((await browser.tabs.query({url})).length > 0) return;
+    await browser.tabs.create({url});
+  } catch (error) {
+    console.warn("Opening the popup tab failed:", error);
+  }
+}
+
 export const background = {
   // While getFreeGamesList runs, in this worker. "Claim now" and "Try again"
   // wait for it to end rather than start a second run, which would open a
@@ -315,31 +339,11 @@ export const background = {
     if (isDockerBuild) await this.clearStoppedRun();
 
     // Docker builds only (see dockerNotify.ts): the popup as a tab of its own.
-    if (isDockerBuild) await this.openPopupTab();
+    if (isDockerBuild) await openPopupTab();
 
     // Initialize alarms on startup
     await this.initializeAlarms();
     await contentScriptsSynced;
-  },
-
-  // Docker builds only (see dockerNotify.ts): the extension's popup, as the tab
-  // its owner switches the stores and the schedule on in — and the page that
-  // asks the background which build it is and reloads the extension when it is
-  // an older one (see dockerBackgroundCheck.ts). Chromium answers "This page has
-  // been blocked by Chromium" to a chrome-extension:// address on its own
-  // command line when it arrives before the extension is loaded, which is what
-  // the container's start is, so the entrypoint opens the tab that holds the
-  // window (docker/entrypoint.sh) and this opens the popup a moment later. Never
-  // throws: without it the container has one tab still, and a claim run's end
-  // cannot leave the browser without a window.
-  async openPopupTab() {
-    try {
-      const url = browser.runtime.getURL("/popup.html");
-      if ((await browser.tabs.query({url})).length > 0) return;
-      await browser.tabs.create({url});
-    } catch (error) {
-      console.warn("Opening the popup tab failed:", error);
-    }
   },
 
   // An error nothing catches (a listener's, a start-up step's) goes to the

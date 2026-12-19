@@ -90,14 +90,18 @@ export async function dockerNotifyAndWait(event: DockerEvent, timeoutMs = NOTIFI
 
 // Each store's list, as the background stores it (see background.ts's
 // GAME_LIST_KEYS): the only place a claimed game's title is known once its
-// claim tab has closed.
-const GAME_LIST_KEYS: Record<Platforms, string> = {
-    [Platforms.Epic]: "epicGames",
-    [Platforms.Steam]: "steamGames",
-    [Platforms.GOG]: "gogGames",
-    [Platforms.IndieGala]: "indieGalaGames",
-    [Platforms.PrimeGaming]: "primeGamingGames",
-};
+// claim tab has closed. A function, not a constant: the popup imports this
+// module for isDockerBuild, and the store build's minifier leaves the computed
+// keys of an unused object behind in it.
+function gameListKeys(): Record<Platforms, string> {
+    return {
+        [Platforms.Epic]: "epicGames",
+        [Platforms.Steam]: "steamGames",
+        [Platforms.GOG]: "gogGames",
+        [Platforms.IndieGala]: "indieGalaGames",
+        [Platforms.PrimeGaming]: "primeGamingGames",
+    };
+}
 
 // A claim tab reports its own address; the title comes from the store's list,
 // or from that address when the list no longer has the game. A notice never
@@ -116,7 +120,7 @@ export async function notifyClaimed(platform: Platforms, url: string | undefined
 async function listedTitle(platform: Platforms, url: string | undefined): Promise<string | undefined> {
     const key = pageKey(platform, url);
     if (!key) return undefined;
-    const listed = await getStorageItem<FreeGame[]>(GAME_LIST_KEYS[platform]);
+    const listed = await getStorageItem<FreeGame[]>(gameListKeys()[platform]);
     if (!Array.isArray(listed)) return undefined;
     return listed.find((game) => typeof game?.title === "string" && pageKey(platform, game.link) === key)?.title;
 }
