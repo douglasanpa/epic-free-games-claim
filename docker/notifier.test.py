@@ -86,14 +86,20 @@ class Collector:
 class Notifier:
     """The notifier itself, as the entrypoint starts it."""
 
-    def __init__(self, build_file, webhook_url):
+    def __init__(self, build_file, webhook_url, mismatch_delay="1"):
         self.port = free_port()
         self.url = "http://127.0.0.1:%d/event" % self.port
-        self.log_path = tempfile.mkstemp(prefix="fgc-notifier-", suffix=".log")[1]
+        # mkstemp's own descriptor, closed here: on Windows the file cannot be
+        # removed while it is open.
+        handle, self.log_path = tempfile.mkstemp(prefix="fgc-notifier-", suffix=".log")
+        os.close(handle)
+        # The real wait is 5 minutes (docker/notifier.py); a test says how long
+        # it is willing to wait for the notice instead.
         env = dict(os.environ,
                    NOTIFY_PORT=str(self.port),
                    NOTIFY_EVENTS="claimed,needs_user",
                    FGC_BUILD_FILE=build_file,
+                   FGC_BUILD_MISMATCH_DELAY=mismatch_delay,
                    NOTIFY_WEBHOOK_URL=webhook_url)
         # A test never talks to Telegram.
         for secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
@@ -182,8 +188,8 @@ class BuildCheckTest(unittest.TestCase):
                 handle.write("%s\n" % build)
         return path
 
-    def notifier(self, build_file):
-        notifier = Notifier(build_file, self.collector.url).start()
+    def notifier(self, build_file, mismatch_delay="1"):
+        notifier = Notifier(build_file, self.collector.url, mismatch_delay).start()
         self.addCleanup(notifier.stop)
         return notifier
 
@@ -234,15 +240,49 @@ class BuildCheckTest(unittest.TestCase):
         notifier = self.notifier(self.build_file(200))
 
         notifier.started("100")
-        notifier.wait_for("BUILD MISMATCH")
+        notifier.wait_for("BUILD MISMATCH after")
         alert = self.collector.wait_for("needs_user")
         self.assertIsNotNone(alert)
         notifier.started("100")
         notifier.wait_for("(skipped, said within the last 6 h) needs you: Free Game Claimer")
         self.settle()
 
-        self.assertEqual(notifier.output().count("BUILD MISMATCH"), 1)
+        # Said to its owner once, whatever the log counts (each `started` from
+        # the old background is a line of its own).
+        self.assertEqual(notifier.output().count("BUILD MISMATCH after"), 1)
         self.assertEqual(len(self.collector.of_type("needs_user")), 1)
+
+    # The popup reloads the extension when the background is an older build
+    # (dockerBackgroundCheck.ts): the mismatch is over a second later, so the
+    # notice would be about a problem that never existed.
+    def test_a_mismatch_a_reload_fixes_is_not_relayed(self):
+        notifier = self.notifier(self.build_file(200), mismatch_delay="2")
+
+        notifier.started("100")
+        notifier.wait_for("BUILD MISMATCH")
+        notifier.started("200")
+        notifier.wait_for("BUILD MISMATCH cleared")
+        time.sleep(2.5)
+
+        self.assertEqual(self.collector.of_type("needs_user"), [])
+        self.assertNotIn("BUILD MISMATCH after", notifier.output())
+        self.assertIn("nothing relayed", notifier.output())
+
+    # What the wait is for: a browser that keeps the old background after the
+    # reload, which is the case its owner has to act on.
+    def test_a_mismatch_that_stays_is_relayed_once(self):
+        notifier = self.notifier(self.build_file(200), mismatch_delay="2")
+
+        notifier.started("100")
+        notifier.wait_for("BUILD MISMATCH")
+        alert = self.collector.wait_for("needs_user")
+
+        self.assertIsNotNone(alert, "a mismatch that stayed was never relayed")
+        self.assertEqual(alert["store"], "Free Game Claimer")
+        self.assertIn("code build 100", alert["text"])
+        self.assertIn("build 200", alert["text"])
+        self.assertEqual(len(self.collector.of_type("needs_user")), 1)
+        self.assertIn("BUILD MISMATCH after 2 s", notifier.output())
 
     def test_without_a_build_file_nothing_is_compared(self):
         missing = self.build_file()

@@ -17,11 +17,14 @@ every run, which is too chatty for a phone. Nothing else leaves the container,
 and no secret is ever printed.
 
 The `started` event also carries the build number of the image its code came
-from. Chromium registers an unpacked extension's service worker once per
-manifest version and keeps the registered script in the profile, so a browser
-can go on running an older background than the image ships. This notifier knows
-the image's own build number (the file the Dockerfile writes) and, when the two
-differ, says so loudly and asks its owner to act (docker/README.md).
+from. Chromium keeps an unpacked extension's service worker registered in the
+profile, so a browser can go on running an older background than the image
+ships; the extension's popup notices and reloads the extension, which swaps the
+background a second or two after the browser starts. This notifier knows the
+image's own build number (the file the Dockerfile writes) and, when the two
+differ, says so in the log at once but lets its owner know only if the mismatch
+is still there BUILD_MISMATCH_DELAY_SECONDS later: the reload is not a problem,
+and a notice about it would be noise (docker/README.md).
 
 Standard library only: python3 is all the image installs for this.
 """
@@ -49,6 +52,23 @@ BUILD_ALERT_STORE = "Free Game Claimer"
 # "needs you" repeats: a store that stays signed out must not page its owner on
 # every run. Same store and reason are quiet for this long.
 NEEDS_USER_REPEAT_SECONDS = 6 * 60 * 60
+
+def read_mismatch_delay(raw):
+    """Seconds a build mismatch has to last before its owner hears about it
+    (see note_build_mismatch). A value that is not a number of seconds keeps the
+    default: a typo must not cost the container its notifier."""
+    try:
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return 300.0
+    return seconds if seconds >= 0 else 300.0
+
+
+# The popup reloads the extension when the background is an older build (see
+# dockerBackgroundCheck.ts), and the new background is up seconds later, so a
+# mismatch that is gone by then was that reload. FGC_BUILD_MISMATCH_DELAY sets
+# the wait in seconds, for tests.
+BUILD_MISMATCH_DELAY_SECONDS = read_mismatch_delay(os.environ.get("FGC_BUILD_MISMATCH_DELAY"))
 
 # Telegram's own limit for one message, less room for the ellipsis.
 TELEGRAM_MAX_CHARS = 4000
@@ -81,6 +101,11 @@ RELAYED_EVENTS = parse_notify_events(os.environ.get("NOTIFY_EVENTS"))
 # which at worst repeats one notice.
 _last_needs_user = {}
 _lock = threading.Lock()
+
+# The build mismatch waiting out BUILD_MISMATCH_DELAY_SECONDS, as the alert it
+# will relay (None when nothing is waiting). A `started` whose build is this
+# image's clears it: that is the popup's reload, the mismatch over.
+_pending_mismatch = {"alert": None}
 
 
 def log(line):
@@ -153,9 +178,10 @@ def build_mismatch_event(event):
     return {
         "type": "needs_user",
         "store": BUILD_ALERT_STORE,
-        "message": f"{running}, but this image is build {IMAGE_BUILD}: the extension in the "
-                   "browser was never updated from this image. Rebuild the image, which gives "
-                   "it a new build number, and restart the container (docker/README.md)",
+        "message": f"{running}, but this image is build {IMAGE_BUILD}: the popup's reload of the "
+                   "extension did not put this image's code in place. Restart the container; if the "
+                   "two still disagree, the browser is not taking this image's code and "
+                   "docker/README.md has what to check",
     }
 
 
@@ -224,20 +250,68 @@ def relay(event, text):
         threading.Thread(target=send_webhook, args=(payload,), daemon=True).start()
 
 
-def report_build_mismatch(event):
-    """Says which build the browser's code is when it is not this image's: one
-    loud line, then the notice an ordinary 'needs you' gets (Telegram, the
-    webhook, and the same 6 h limit, so a container nobody rebuilds is asked
-    once, not on every wake of the extension)."""
-    alert = build_mismatch_event(event)
-    if not alert:
-        return
+def delay_label(seconds):
+    """'5 min' for a whole number of minutes, '90 s' otherwise: how long the
+    mismatch waits, as the log says it."""
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{int(seconds // 60)} min"
+    return f"{seconds:g} s"
+
+
+def wait_out_mismatch(alert):
+    """Sleeps the wait, then relays `alert` once if it is still the one waiting:
+    a mismatch that a reload of the extension cleared never reaches anyone."""
+    time.sleep(BUILD_MISMATCH_DELAY_SECONDS)
+    with _lock:
+        if _pending_mismatch["alert"] is not alert:
+            return
+        _pending_mismatch["alert"] = None
     text = describe(alert)
     if is_repeat(alert):
         log(f"[{now_iso()}] (skipped, said within the last 6 h) {text}")
         return
-    log(f"[{now_iso()}] BUILD MISMATCH: {alert['message']}")
+    log(f"[{now_iso()}] BUILD MISMATCH after {delay_label(BUILD_MISMATCH_DELAY_SECONDS)}: "
+        f"still the older background, telling its owner: {alert['message']}")
     relay(alert, text)
+
+
+def note_build_mismatch(alert):
+    """One loud line in the log now; the notice an ordinary 'needs you' gets
+    (Telegram, the webhook, with the same 6 h limit) only once the mismatch has
+    outlived BUILD_MISMATCH_DELAY_SECONDS. Another one while one waits says
+    nothing new: the waiting one is the same problem."""
+    with _lock:
+        if _pending_mismatch["alert"] is not None:
+            return
+        _pending_mismatch["alert"] = alert
+    log(f"[{now_iso()}] BUILD MISMATCH: {alert['message']}")
+    log(f"[{now_iso()}] BUILD MISMATCH: telling its owner only if it is still there in "
+        f"{delay_label(BUILD_MISMATCH_DELAY_SECONDS)} (docker/README.md)")
+    threading.Thread(target=wait_out_mismatch, args=(alert,), daemon=True).start()
+
+
+def clear_build_mismatch(event):
+    """A `started` whose build is this image's: whatever mismatch was waiting is
+    over, because the popup reloaded the extension and the new background is up
+    (see dockerBackgroundCheck.ts). Nothing is relayed."""
+    with _lock:
+        alert = _pending_mismatch["alert"]
+        if alert is None:
+            return
+        _pending_mismatch["alert"] = None
+    log(f"[{now_iso()}] BUILD MISMATCH cleared: the background was replaced by the one in this "
+        f"image (code build {one_line(event.get('build') or '', 32)}); nothing relayed")
+
+
+def check_build(event):
+    """Which build the browser's background is, against this image's own."""
+    if event.get("type") != "started":
+        return
+    alert = build_mismatch_event(event)
+    if alert:
+        note_build_mismatch(alert)
+    else:
+        clear_build_mismatch(event)
 
 
 def notify(event):
@@ -248,7 +322,7 @@ def notify(event):
         return
     log(f"[{now_iso()}] {text}")
     relay(event, text)
-    report_build_mismatch(event)
+    check_build(event)
 
 
 def is_json_content_type(value):
@@ -328,6 +402,9 @@ def main():
         log(f"NOTIFY_EVENTS: unknown type(s) ignored: {', '.join(unknown)}")
     log(f"build check: image build {IMAGE_BUILD}" if IMAGE_BUILD
         else f"build check: no build number in {BUILD_FILE}, nothing to compare")
+    if IMAGE_BUILD:
+        log(f"build check: a mismatch waits {delay_label(BUILD_MISMATCH_DELAY_SECONDS)} for the "
+            "popup's reload before its owner hears about it")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 
