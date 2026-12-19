@@ -213,8 +213,11 @@ most once every 10 minutes: a container stuck in a cycle of reloads gets that li
 in its log instead of a browser restarted over and over. The popup's reload gets
 the same limit as its restart: a second `reloading` inside the 10 minutes is
 answered `429`, and the popup, which reloads on a 2xx only, leaves the extension
-alone (a reload with no restart after it would switch it off). The `BUILD MISMATCH`
-below is then what tells you.
+alone (a reload with no restart after it would switch it off). A `reloading` that
+no restart can follow at all — a notifier with no `FGC_ENTRYPOINT_PID`, a system
+without `SIGUSR1`, or a popup whose build is not this image's — is answered `409`,
+with the reason in the response and in the log. Either way the extension stays as
+it is, and the `BUILD MISMATCH` below is then what tells you.
 
 If the notifier does not answer before the reload — it is down, or it refused the
 event — nothing is reloaded at all, and the log says so: without the restart the
@@ -322,10 +325,11 @@ notifier, or the restart did not put the new background in place. Then:
 
 1. Read the log for the lines above. `started … (code build N)` twice with the
    old N and no `cleared` line means the reload or the restart never ran the new
-   background; `reloading: refused` (or `restart: refused`) means a restart had
-   already been asked for in the last 10 minutes, and the popup did not reload;
-   `restart: FGC_ENTRYPOINT_PID is not set` means the entrypoint was
-   started in a way this mechanism does not know.
+   background; `reloading: refused (429)` (or `restart: refused`) means a restart
+   had already been asked for in the last 10 minutes, and the popup did not
+   reload; `reloading: refused (409)` with `FGC_ENTRYPOINT_PID` in it means the
+   entrypoint was started in a way this mechanism does not know, and one naming
+   the two builds means the popup came from another image.
 2. Restart the container (`docker restart free-game-claimer`). Every start opens
    the popup again, which is what asks the background and can reload it.
 3. If the two numbers never agree, the extension's activity log over noVNC (the

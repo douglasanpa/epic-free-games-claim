@@ -34,7 +34,11 @@ registered (measured). The notifier waits FGC_RELOAD_RESTART_DELAY seconds for a
 reload by itself would send, and then nothing more is needed -- and otherwise
 asks the container's entrypoint (FGC_ENTRYPOINT_PID, SIGUSR1) to restart the
 browser. At most one restart every FGC_RELOAD_RESTART_INTERVAL seconds.
-`reloading` is not relayed by default (NOTIFY_EVENTS).
+`reloading` is not relayed by default (NOTIFY_EVENTS). The popup reloads the
+extension on a 2xx only, so a `reloading` that no restart can follow here (no
+FGC_ENTRYPOINT_PID, no SIGUSR1, a popup of another build than this image's, or a
+restart less than the interval ago) is answered 409 or 429 instead: the extension
+is better left as it is than reloaded into a switched-off state.
 
 Standard library only: python3 is all the image installs for this.
 """
@@ -428,15 +432,12 @@ def check_reload(event):
     service worker and, in this Chromium, also leaves the unpacked extension
     switched off, so a new browser start is what registers the image's background
     (measured, docker/README.md). The wait is what a browser that manages the
-    reload by itself would use: its `started` arrives well inside it."""
+    reload by itself would use: its `started` arrives well inside it. Only a
+    `reloading` refuses_reload let through gets here: one that this notifier
+    could not answer with a restart never reloads the extension at all."""
     if event.get("type") != "reloading":
         return
-    build = one_line(event.get("build") or "", 32)
-    if IMAGE_BUILD and build != IMAGE_BUILD:
-        log(f"[{now_iso()}] reloading: the popup says code build {build or 'nothing'}, but this image is "
-            f"build {IMAGE_BUILD}: no restart asked (docker/README.md)")
-        return
-    pending = {"build": build}
+    pending = {"build": one_line(event.get("build") or "", 32)}
     with _lock:
         if _pending_reload["current"] is not None:
             return
@@ -459,25 +460,46 @@ def clear_pending_reload(event):
 
 
 def refuses_reload(event):
-    """True for a `reloading` that no browser restart can follow right now: the
-    last one was less than RESTART_INTERVAL_SECONDS ago, so ask_for_restart would
-    refuse it. The popup reloads the extension only on a 2xx, and a reload with
-    no restart after it leaves the extension switched off until the next start
-    (docker/README.md), so this one is answered with a 429 and the popup leaves
-    the extension alone: the build mismatch is left to tell its owner. A reload
+    """The answer to a `reloading` that no browser restart can follow, as
+    (status, reason), or None for the 2xx that lets the popup reload.
+
+    The popup reloads the extension only on a 2xx, because a reload with no
+    restart after it leaves the extension switched off until the next start
+    (docker/README.md), so a reload this notifier could not answer for is
+    refused instead of logged and forgotten: with no FGC_ENTRYPOINT_PID or no
+    SIGUSR1 there is nobody to ask for the restart, and a popup of another build
+    than this image's is not a reload a restart here would put in place (both
+    409). A restart asked for less than RESTART_INTERVAL_SECONDS ago would be
+    refused by ask_for_restart, which is the 429 this always answered; a reload
     already waiting for its restart covers this one too."""
     if event.get("type") != "reloading":
-        return False
-    with _lock:
-        last = _last_restart["at"]
-        if _pending_reload["current"] is not None or last is None:
-            return False
-        if time.monotonic() - last >= RESTART_INTERVAL_SECONDS:
-            return False
-    log(f"[{now_iso()}] reloading: refused, the browser was restarted less than "
-        f"{delay_label(RESTART_INTERVAL_SECONDS)} ago and a reload without a restart would leave the "
-        "extension switched off; the popup is told not to reload (docker/README.md)")
-    return True
+        return None
+    build = one_line(event.get("build") or "", 32)
+    if IMAGE_BUILD and build != IMAGE_BUILD:
+        reason = (f"the popup says code build {build or 'nothing'}, but this image is build {IMAGE_BUILD}: "
+                  "the restart this notifier asks for would not put that code in place")
+        status = 409
+    elif not ENTRYPOINT_PID:
+        reason = ("the entrypoint cannot be asked for the browser restart the reload needs "
+                  "(FGC_ENTRYPOINT_PID is not set)")
+        status = 409
+    elif RESTART_SIGNAL is None:
+        reason = ("this system has no SIGUSR1, so the entrypoint cannot be asked for the browser restart "
+                  "the reload needs")
+        status = 409
+    else:
+        with _lock:
+            last = _last_restart["at"]
+            if _pending_reload["current"] is not None or last is None:
+                return None
+            if time.monotonic() - last >= RESTART_INTERVAL_SECONDS:
+                return None
+        reason = (f"the browser was restarted less than {delay_label(RESTART_INTERVAL_SECONDS)} ago and a "
+                  "reload without a restart would leave the extension switched off")
+        status = 429
+    log(f"[{now_iso()}] reloading: refused ({status}): {reason}; the popup is told not to reload "
+        "(docker/README.md)")
+    return status, reason
 
 
 def notify(event):
@@ -573,9 +595,12 @@ class Handler(BaseHTTPRequestHandler):
         event = {key: event[key] for key in ("type", "store", "title", "message", "url", "build") if event.get(key)}
         if event.get("type") not in EVENT_TYPES:
             event["type"] = "event"
-        # A reload no restart can follow is not welcome (see refuses_reload).
-        if refuses_reload(event):
-            self._reply(429, "no browser restart is available now\n")
+        # A reload no restart can follow is not welcome: it would leave the
+        # extension switched off (see refuses_reload).
+        refusal = refuses_reload(event)
+        if refusal:
+            status, reason = refusal
+            self._reply(status, reason + "\n")
             return
         # Answered before the relays: the extension's fetch must never wait on
         # Telegram.
