@@ -23,7 +23,30 @@ RUN npm ci --no-audit --no-fund
 # approved from the popup over VNC (see wxt.config.ts and
 # entrypoints/utils/dockerNotify.ts). Every other build leaves it unset.
 ENV WXT_DOCKER=1
-RUN npm run build
+# Which build of the image this is, as a fourth number in the manifest's
+# version. Chromium keeps the script of an unpacked extension's service worker
+# in the profile, which lives in /data and outlives every image, and reads the
+# manifest's version as the code's identity: with 4.2.0 in every image the
+# browser kept running the background of the first installation
+# (docker/README.md). FGC_BUILD pins the number, 0 to 65535, for tests; unset,
+# it is the minutes since 2026-01-01T00:00:00Z modulo 65536, so the same source
+# gives the same number -- same code, same version.
+ARG FGC_BUILD=
+RUN set -e; \
+    build="${FGC_BUILD:-}"; \
+    if [ -z "$build" ]; then \
+      build=$(( ( $(date -u +%s) - $(date -u -d '2026-01-01T00:00:00Z' +%s) ) / 60 % 65536 )); \
+    fi; \
+    case "$build" in \
+      ''|*[!0-9]*) echo "FGC_BUILD must be an integer from 0 to 65535, not '$build'" >&2; exit 1 ;; \
+    esac; \
+    if [ "$build" -gt 65535 ]; then \
+      echo "FGC_BUILD must be an integer from 0 to 65535, not '$build'" >&2; exit 1; \
+    fi; \
+    echo "building with FGC_BUILD=$build"; \
+    WXT_DOCKER_BUILD="$build" npm run build; \
+    node ../docker/stamp-manifest.mjs dist/chrome-mv3/manifest.json "$build"; \
+    printf '%s\n' "$build" > /src/build-id
 
 # --- the browser the extension runs in -----------------------------------
 FROM debian:trixie-slim AS runtime
@@ -63,6 +86,10 @@ RUN useradd --uid 1000 --create-home --shell /bin/bash fgc \
  && chown -R fgc:fgc /data /opt/fgc
 
 COPY --from=build /src/wxt-dev-wxt/dist/chrome-mv3 /opt/fgc/extension
+# The build number the extension's manifest carries, beside it: the entrypoint
+# logs it at start-up and the notifier compares it with what the browser says it
+# is running (docker/notifier.py reads FGC_BUILD_FILE, this path).
+COPY --from=build /src/build-id /opt/fgc/build
 COPY docker/entrypoint.sh /usr/local/bin/fgc-entrypoint.sh
 COPY docker/notifier.py /opt/fgc/notifier.py
 RUN chmod 0755 /usr/local/bin/fgc-entrypoint.sh /opt/fgc/notifier.py

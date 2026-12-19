@@ -21,6 +21,10 @@ DATA_DIR="${DATA_DIR:-/data}"
 PROFILE_DIR="$DATA_DIR/profile"
 CHROMIUM_LOG="$DATA_DIR/chromium.log"
 EXTENSION_DIR="${EXTENSION_DIR:-/opt/fgc/extension}"
+# The build number the image was built with (docker/Dockerfile writes it beside
+# the extension). FGC_BUILD_FILE points it somewhere else, as the notifier's own
+# FGC_BUILD_FILE does.
+BUILD_FILE="${FGC_BUILD_FILE:-/opt/fgc/build}"
 NOVNC_DIR="${NOVNC_DIR:-/opt/fgc/novnc}"
 NOVNC_PORT="${NOVNC_PORT:-6080}"
 VNC_PORT="${VNC_PORT:-5900}"
@@ -63,6 +67,35 @@ import sys
 digest = hashlib.sha256(sys.argv[1].encode()).hexdigest()[:32]
 print(''.join(chr(ord('a') + int(digit, 16)) for digit in digest))
 PY
+}
+
+# What the image shipped, and which build of it. Chromium keeps the script of an
+# unpacked extension's service worker in the profile, so the manifest's version
+# is what tells the browser the code changed; the notifier's
+# "started ... (code build N)" is the other half: same N, same code
+# (docker/README.md).
+log_extension_version() {
+  local version build
+  version=$(python3 - "$EXTENSION_DIR/manifest.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        print(json.load(handle).get("version", "?"))
+except Exception:
+    print("?")
+PY
+)
+  build=""
+  if [ -f "$BUILD_FILE" ]; then
+    build=$(tr -d '[:space:]' <"$BUILD_FILE" 2>/dev/null)
+  fi
+  if [ -n "$build" ]; then
+    log "extension $version (image build $build)"
+  else
+    log "extension $version (no image build number)"
+  fi
 }
 
 # Calm on purpose: the browser writes its cookies back before it goes, so the
@@ -277,6 +310,7 @@ wait_for_exit() {
   return "$status"
 }
 
+log_extension_version
 start_display
 start_window_manager
 start_vnc
