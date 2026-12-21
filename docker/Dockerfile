@@ -46,6 +46,7 @@ RUN set -e; \
     echo "building with FGC_BUILD=$build"; \
     WXT_DOCKER_BUILD="$build" npm run build; \
     node ../docker/stamp-manifest.mjs dist/chrome-mv3/manifest.json "$build"; \
+    node ../docker/stamp-captcha-notice.mjs dist/chrome-mv3/_locales/en/messages.json; \
     printf '%s\n' "$build" > /src/build-id
 
 # --- the browser the extension runs in -----------------------------------

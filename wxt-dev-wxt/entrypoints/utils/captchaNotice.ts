@@ -3,6 +3,14 @@
 // title so the tab stands out. Both go when the captcha does, or when the
 // claim gives up waiting: the title is never left changed.
 
+// The Docker image's switch, read here instead of from dockerNotify.ts: a
+// second module sharing that module's exported binding makes the store build's
+// minifier keep it as a runtime constant, and the store bundle comes out
+// different from the one the stores ship (docker/README.md has its SHA-256).
+// Read here, a store build folds it to false on its own, and the one function
+// that depends on it goes with it.
+const isDockerBuild: boolean = import.meta.env.WXT_DOCKER === "1";
+
 export const CAPTCHA_NOTICE_ID = "free-game-claimer-captcha-notice";
 
 // Above any layer a page uses; the captcha itself sits mid-page.
@@ -40,6 +48,18 @@ function asRead(title: string): string {
     return title.replace(/\s+/g, " ").trim();
 }
 
+// In the Docker image (docker/README.md) one tap or click takes the banner
+// away. Its owner solves captchas from a phone, where the page is zoomed in
+// and a banner that stays put sat on top of the captcha's own instructions;
+// the tab's mark stays either way, so the tab is still the one to open. The
+// store build keeps a banner nobody can close, and its minifier drops this
+// whole function with isDockerBuild's false constant (the same switch
+// dockerNotify.ts is gated on). Never throws: a tap is not worth an error.
+function dismissOnTap(banner: HTMLElement): void {
+    if (!isDockerBuild) return;
+    banner.addEventListener("click", () => banner.remove());
+}
+
 export function showCaptchaNotice(doc: Document, message: string, titlePrefix: string): CaptchaNotice {
     doc.getElementById(CAPTCHA_NOTICE_ID)?.remove();
     const banner = doc.createElement("div");
@@ -48,6 +68,7 @@ export function showCaptchaNotice(doc: Document, message: string, titlePrefix: s
     banner.textContent = message;
     styleBanner(banner);
     (doc.body ?? doc.documentElement).append(banner);
+    dismissOnTap(banner);
 
     const mark = asRead(titlePrefix);
     const withoutMark = (title: string) => asRead(title).startsWith(mark) ? asRead(asRead(title).slice(mark.length)) : null;

@@ -68,6 +68,9 @@ On a Raspberry Pi 4 (arm64): `docker buildx build --platform linux/arm64 -f dock
 A captcha, an age gate or a Cloudflare check waits for you. The tab is brought to
 the front, the extension's badge turns to "!", and this container's notifier tells
 you if you configured it (below). Solve it in that tab and the claim carries on.
+In this image one tap or click on the notice the extension puts at the top of that
+page hides it, so it never sits over the captcha's own instruction on a phone
+(the store build's notice stays put).
 
 ## The tab that holds the window
 
@@ -427,7 +430,7 @@ this image does not do it.
 | The log repeats `Chromium exited after 0s` | Read `/data/chromium.log` (`docker exec … head -50 /data/chromium.log`) |
 | `code 0 after …: most likely its last window was closed` and the run stopped halfway | The tab that holds the window was closed. Leave it open: the run in progress ends with the browser and continues at the next scheduled time or with **Claim now** |
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
-| A tab sits on a captcha | Solve it over noVNC; the claim continues by itself |
+| A tab sits on a captcha | Solve it over noVNC; the claim continues by itself. In this image a tap on the extension's notice at the top of the page hides it |
 | The RDP client warns about the certificate | Expected on the first connection: hold its SHA-256 against the `RDP on …` line (`docker logs free-game-claimer \| grep 'RDP on'`). The same one every restart |
 | Nothing is on 3389 | `RDP_ENABLED=0`, or no `VNC_PASSWORD` to give it, or the port is not published: the log says which (see [Remote desktop](#remote-desktop-rdp)) |
 | `started` has no `(code build N)` and `BUILD MISMATCH` says the popup was never opened | A profile whose background predates this image: `docker exec free-game-claimer fgc-open-popup`, once (see [Updating](#updating)) |

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CAPTCHA_NOTICE_ID, showCaptchaNotice } from './captchaNotice';
 
 const MESSAGE = 'Free Game Claimer: solve the captcha and the claim will finish by itself.';
@@ -106,5 +106,65 @@ describe('showCaptchaNotice', () => {
 
     expect(banner()).toBeNull();
     expect(document.title).toBe('Contractor: The Clean Up Part II | Epic Games Store');
+  });
+});
+
+// The Docker image's own side of captchaNotice.ts: WXT_DOCKER=1 is read once,
+// when the module loads, so each case sets it first and imports the module
+// afresh, as dockerNotify.dockerBuild.test.ts does. There one tap takes the
+// banner away, because the owner solves captchas from a phone with the page
+// zoomed in (docker/README.md). A store build's banner stays, whatever is
+// clicked on it.
+const TITLE = 'Contractor: The Clean Up Part II | Epic Games Store';
+
+async function loadAs(dockerBuild: boolean) {
+  vi.resetModules();
+  if (dockerBuild) vi.stubEnv('WXT_DOCKER', '1');
+  return import('./captchaNotice');
+}
+
+describe('showCaptchaNotice in the Docker build', () => {
+  beforeEach(() => {
+    document.title = TITLE;
+  });
+
+  afterEach(() => {
+    document.getElementById(CAPTCHA_NOTICE_ID)?.remove();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  const banner = () => document.getElementById(CAPTCHA_NOTICE_ID);
+
+  it('hides the banner on one tap, and leaves the tab marked', async () => {
+    const { showCaptchaNotice: show } = await loadAs(true);
+    const notice = show(document, MESSAGE, PREFIX);
+
+    banner()!.click();
+
+    expect(banner()).toBeNull();
+    expect(document.title).toBe(`${PREFIX}${TITLE}`);
+
+    notice.remove();
+  });
+
+  it('leaves the banner where it is in the store build', async () => {
+    const { showCaptchaNotice: show } = await loadAs(false);
+    show(document, MESSAGE, PREFIX);
+
+    banner()!.click();
+
+    expect(banner()?.textContent).toBe(MESSAGE);
+  });
+
+  it('removes after the tap without breaking, and gives the title back', async () => {
+    const { showCaptchaNotice: show } = await loadAs(true);
+    const notice = show(document, MESSAGE, PREFIX);
+
+    banner()!.click();
+    expect(() => notice.remove()).not.toThrow();
+
+    expect(banner()).toBeNull();
+    expect(document.title).toBe(TITLE);
   });
 });
