@@ -139,28 +139,45 @@ docker logs free-game-claimer | grep 'RDP on'
 Accept it once: it is the same certificate after every restart, and only a
 replaced `/data` makes a new one, with a different fingerprint.
 
-**The desktop does not change size.** It stays 1366x768 (`WIDTH` and `HEIGHT`)
-whatever window the client opens, because the store pages and their content
-scripts are sized for it. xrdp hands the client that size and the RDP session
-follows it, so the client shows the whole 1366x768 desktop; a phone client zooms
-and drags that view on the phone, and a pinch never reaches the store's page.
-x11vnc is what keeps the display itself fixed: its log answers any resize
-request with `Sending rfbEncodingExtDesktopSize for size (1366x768) resize
-prohibited`. Over noVNC, by contrast, a pinch (or Ctrl+wheel on a computer) *is*
-the remote Chromium's zoom: it is remembered for that site, and Ctrl+0 in a tab
-of that site puts it back to 100%.
+**The desktop does not change size.** It stays `WIDTH`x`HEIGHT` (1366x768 by
+default) whatever window the client opens: it is the Xvfb that noVNC and the
+claim runs share. xrdp hands the client that size and the RDP session follows
+it, so the client shows the whole desktop; a phone client zooms and drags that
+view on the phone, and a pinch never reaches the store's page. x11vnc is what
+keeps the display itself fixed: its log answers any resize request with
+`Sending rfbEncodingExtDesktopSize for size (WxH) resize prohibited`. Over
+noVNC, by contrast, a pinch (or Ctrl+wheel on a computer) *is* the remote
+Chromium's zoom: it is remembered for that site, and Ctrl+0 in a tab of that
+site puts it back to 100%.
 
-**Colour is 24-bit, on purpose.** `docker/xrdp.ini` sets `max_bpp=24`, which
-keeps xrdp off its GFX pipeline (xrdp 0.10.1 offers it only at 32 bits). With
-GFX, a client that asks for its own screen size and then resizes on its own --
-the Windows App on a phone does both -- gets a window that stays black: x11vnc
-refuses the size, xrdp moves the client to 1366x768, the client asks again, and
-that second move never ends. Without GFX the move happens once and the picture
-flows. Turning dynamic resizing off instead (`enable_dynamic_resizing=false`)
-is no way out: xrdp 0.10.1 then drops the connection (SIGSEGV in the forked
-child) the first time the VNC module asks it to move the client, because that
-move needs a resize queue xrdp builds only when dynamic resizing is on. Keep
-`max_bpp=24` until a newer xrdp has been tried with a phone.
+**Set the desktop to the size your client asks for.** A client that asks for
+another size is moved to the desktop's when it connects. If it then asks again
+-- the Windows App on Android does, a moment after connecting -- x11vnc refuses
+again, and xrdp 0.10.1 never finishes that second resize: the picture stops,
+black or frozen on its first frame, while your taps still reach the browser.
+xrdp 0.10.7 fixed it upstream; with the xrdp in this image, make the two sizes
+match:
+
+1. Connect once and read the size the client asked for:
+   `docker exec free-game-claimer grep 'Layout from ClientLayout' /tmp/xrdp.log`
+   gives `(geom=1980x952 …)` for a phone that wants 1980x952.
+2. Set `WIDTH` and `HEIGHT` to it in the compose file and recreate the
+   container. Or, the other way round, set the client's resolution to the
+   desktop's (the Windows App has a custom resolution in its display settings).
+
+A phone asks for its landscape size, so keep it in landscape: turned upright, it
+asks for the swapped size and the picture stops again. Turning dynamic resizing
+off in `docker/xrdp.ini` (`enable_dynamic_resizing=false`) is no way out: xrdp
+0.10.1 then drops the connection (SIGSEGV in the forked child) the first time
+the VNC module asks it to move the client, because that move needs a resize
+queue xrdp builds only when dynamic resizing is on.
+
+**Colour is 24-bit.** `docker/xrdp.ini` sets `max_bpp=24`, which keeps xrdp off
+its GFX pipeline (xrdp 0.10.1 offers it only at 32 bits) and so away from the
+EGFX code that several of its open advisories are in. What it costs is
+bandwidth: without GFX there is no RemoteFX or H.264, only compressed bitmaps,
+which a desktop that mostly stands still hardly notices; over a slow mobile
+link, this is the first place to look.
 
 `RDP_ENABLED=0` turns the second way in off: no xrdp, nothing listening on 3389,
 noVNC as before. Without a VNC password (`VNC_ALLOW_NO_PASSWORD=1`) it does not
@@ -465,7 +482,7 @@ this image does not do it.
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself. In this image a tap on the extension's notice at the top of the page hides it |
 | The RDP client warns about the certificate | Expected on the first connection: hold its SHA-256 against the `RDP on …` line (`docker logs free-game-claimer \| grep 'RDP on'`). The same one every restart |
-| The RDP window stays black (Windows App on a phone) | xrdp's GFX pipeline with a client that resizes on its own. The image keeps it off with `max_bpp=24`; check with `docker exec free-game-claimer grep max_bpp /opt/fgc/xrdp/xrdp.ini` (see [Remote desktop](#remote-desktop-rdp)) |
+| The RDP picture is black, or stops after the first frame while taps still work | The client asked for a size other than the desktop's and then asked again, and xrdp 0.10.1 never finishes that second resize. Set `WIDTH`/`HEIGHT` to the size in `docker exec free-game-claimer grep 'Layout from ClientLayout' /tmp/xrdp.log`, or the client's resolution to the desktop's; keep a phone in landscape (see [Remote desktop](#remote-desktop-rdp)) |
 | Nothing is on 3389 | `RDP_ENABLED=0`, or no `VNC_PASSWORD` to give it, or xrdp could not come up (`RDP off: …`), or the port is not published: the log says which (see [Remote desktop](#remote-desktop-rdp)) |
 | `started` has no `(code build N)` and `BUILD MISMATCH` says the popup was never opened | A profile whose background predates this image: `docker exec free-game-claimer fgc-open-popup`, once (see [Updating](#updating)) |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
