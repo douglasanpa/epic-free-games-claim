@@ -2,6 +2,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   EPIC_FREE_GAMES_URL,
+  EPIC_SOON_RETRY_MS,
+  epicRetryIntervalMs,
+  shouldResetEpicUnavailable,
   epicProductKey,
   forgetEpicClaimAttempt,
   withEpicClaimStatus,
@@ -226,7 +229,6 @@ describe('withEpicClaimStatus', () => {
     expect(games[0]).not.toHaveProperty('claimed');
   });
 
-  // #103, #106: a claim tab found Epic's region gate. A confirmed claim wins.
   it('marks the games a claim tab found unavailable in the region, unless confirmed claimed', () => {
     const games = [
       game('https://store.epicgames.com/en-US/p/pinlody-midnight-gold-0befd9'),
@@ -255,12 +257,19 @@ describe('mergeEpicGames', () => {
     expect(mergeEpicGames(curated, [contractor])).toEqual([...curated, contractor]);
   });
 
-  // Bread and Fred was in both this week: the curated entry has Epic's own
+  // A game can be in both (Bread and Fred was): the curated entry has Epic's own
   // giveaway dates and description.
   it("keeps the curated entry of a game found in both", () => {
     const fromSearch = game('Bread and Fred (search)', 'https://store.epicgames.com/en-US/p/bread-and-fred-1db362?x=1');
 
     expect(mergeEpicGames(curated, [fromSearch])).toEqual(curated);
+  });
+
+  // A game can be in both, and only Epic's search says where it isn't sold.
+  it("keeps the search's not-available mark on the curated entry", () => {
+    const fromSearch = { ...game('Bread and Fred (search)', 'https://store.epicgames.com/en-US/p/bread-and-fred-1db362'), unavailable: true };
+
+    expect(mergeEpicGames(curated, [fromSearch])).toEqual([{ ...curated[0], unavailable: true }]);
   });
 
   it('lists a game found twice outside the curated list once', () => {
@@ -298,5 +307,33 @@ describe('isEpicIosGiveaway', () => {
   it('is false for a page no listed game links to', () => {
     expect(isEpicIosGiveaway('https://store.epicgames.com/p/some-other-ios-game', listed)).toBe(false);
     expect(isEpicIosGiveaway('https://store.epicgames.com/p/a-tiny-sticker-tale-ios-3aad92', [])).toBe(false);
+  });
+});
+
+describe('epicRetryIntervalMs', () => {
+  const last = new Date('2026-12-17T12:00:00Z');
+  const endsInHours = (hours: number) => ({ endDate: new Date(last.getTime() + hours * 60 * 60 * 1000).toISOString() });
+
+  it('retries in 3 hours a game that ends within a day of the attempt', () => {
+    expect(epicRetryIntervalMs(endsInHours(20), last)).toBe(EPIC_SOON_RETRY_MS);
+  });
+
+  it('retries a game that ends later in a day', () => {
+    expect(epicRetryIntervalMs(endsInHours(30), last)).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it('retries in a day a game with no end date or an unreadable one', () => {
+    expect(epicRetryIntervalMs({}, last)).toBe(24 * 60 * 60 * 1000);
+    expect(epicRetryIntervalMs({ endDate: 'soon' }, last)).toBe(24 * 60 * 60 * 1000);
+  });
+});
+
+describe('shouldResetEpicUnavailable', () => {
+  it('is true only for the versions whose checkout reader refused free orders', () => {
+    expect(shouldResetEpicUnavailable('4.3.0')).toBe(true);
+    expect(shouldResetEpicUnavailable('4.3.1')).toBe(true);
+    expect(shouldResetEpicUnavailable('4.2.1')).toBe(false);
+    expect(shouldResetEpicUnavailable('4.3.2')).toBe(false);
+    expect(shouldResetEpicUnavailable(undefined)).toBe(false);
   });
 });

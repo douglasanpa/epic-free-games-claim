@@ -10,17 +10,14 @@ import Icon from "@/entrypoints/components/Icon.tsx";
 import {t} from "@/entrypoints/utils/i18n.ts";
 import {pendingReasonText} from "@/entrypoints/utils/popupText.ts";
 
-// Where an entry without a code was kept, and how to get there.
 function codelessText(entry: PendingRedemption): { hint: string; link: string } {
     return entry.platform === "IndieGala"
         ? { hint: t("pendingIndieGalaKeyNotRead"), link: t("pendingOpenOnIndieGala") }
         : { hint: t("pendingAmazonCodeNotRead"), link: t("pendingOpenOnAmazon") };
 }
 
-// Fallback for GOG/Microsoft codes the redeem content scripts couldn't
-// auto-submit (not signed in, a captcha, already used, ...) — see
-// recordRedeemFallback in pendingRedemptions.ts. Renders nothing when empty,
-// so this is invisible on the common path where auto-redeem just works.
+// Codes the redeem content scripts couldn't submit (signed out, a captcha,
+// already used).
 function PendingRedemptions() {
     const pending = useStorageValue<PendingRedemption[]>(PENDING_REDEMPTIONS_STORAGE_KEY) ?? [];
     const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -53,11 +50,11 @@ function PendingRedemptions() {
                     <div className="pending-redemption" key={key}>
                         <div className="pending-redemption-info">
                             <p className="pending-redemption-title">
-                                <span className="pending-redemption-name">{entry.title}</span>
+                                <span className="pending-redemption-name" translate="no" dir="auto">{entry.title}</span>
                                 <span className="pending-redemption-platform"> {t("pendingStore", entry.platform)}</span>
                             </p>
                             {entry.code
-                                ? <code className="pending-redemption-code">{entry.code}</code>
+                                ? <code className="pending-redemption-code" dir="ltr">{entry.code}</code>
                                 : <p className="hint">{codeless.hint}</p>}
                             {reason && <p className="hint">{reason}</p>}
                         </div>

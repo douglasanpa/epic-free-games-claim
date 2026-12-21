@@ -20,7 +20,7 @@ On a phone? On Android it runs in Firefox for Android: install it from the same 
 - List-only mode: checks the stores and lists their free games without claiming any; claim the ones you want from their cards.
 - Keeps codes that could not be redeemed automatically in the popup, ready to copy.
 - Shows sign-in status for each store and explains store errors. Problems can be reported to GitHub from the popup.
-- Available in 11 languages.
+- Available in 19 languages.
 
 <p>
   <img src="docs/readme/screenshot-2-settings.png" width="49%" alt="Settings: stores and schedule">
@@ -90,6 +90,9 @@ Thank you to everyone who sponsors these extensions. [Become a sponsor](https://
     <td align="center" valign="top" width="96">
       <a href="https://github.com/Mryhc"><img src="https://avatars.githubusercontent.com/u/68847845?v=4&s=128" width="64" height="64" alt="Mryhc"><br><sub>Mryhc</sub></a>
     </td>
+    <td align="center" valign="top" width="96">
+      <a href="https://github.com/jpguz"><img src="https://avatars.githubusercontent.com/u/523759?v=4&s=128" width="64" height="64" alt="jpguz"><br><sub>jpguz</sub></a>
+    </td>
   </tr>
 </table>
 
@@ -139,7 +142,7 @@ To load a build, open `chrome://extensions`, enable Developer mode and choose Lo
 
 ## Contributing
 
-Issues and pull requests are welcome. For a broken store, use Report a problem in the popup; it includes the details needed to fix it. If a comment on your issue tells you to run a command or download a fix, don't: Free Game Claimer never needs you to run anything in PowerShell, Terminal or the Run box, so that comment is a scam. Run `npm run compile` and `npm test` before opening a pull request. To add or update a translation, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome. For a broken store, use Report a problem in the popup; it includes the details needed to fix it. If a comment on your issue tells you to run a command or download a fix, don't: Free Game Claimer never needs you to run anything in PowerShell, Terminal or the Run box, so that comment is a scam. Run `npm run compile` and `npm test` before opening a pull request. To add or update a translation, see [CONTRIBUTING.md](CONTRIBUTING.md#translations): a new language goes in once a native speaker has read it in the popup.
 
 ## License
 

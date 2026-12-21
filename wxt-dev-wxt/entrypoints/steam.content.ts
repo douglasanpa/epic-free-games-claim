@@ -1,9 +1,9 @@
+import {reportClaimConfirmed} from "@/entrypoints/utils/claimReport.ts";
 import {oncePerPageRun} from "@/entrypoints/utils/oncePerPageRun.ts";
 import {browser} from "wxt/browser";
 import {FreeGame} from "@/entrypoints/types/freeGame.ts";
 import {Platforms} from "@/entrypoints/enums/platforms.ts";
 import {FreeGamesResponse} from "@/entrypoints/types/freeGamesResponse.ts";
-import {setStorageItem} from "@/entrypoints/hooks/useStorage.ts";
 import {closeCurrentTab, onClaimMessage} from "@/entrypoints/utils/contentMessaging.ts";
 import {detectAndRecordLoginState} from "@/entrypoints/utils/loginState.ts";
 import {MessageRequest} from "@/entrypoints/types/messageRequest.ts";
@@ -16,8 +16,9 @@ import {
     takeAgeCheckMark
 } from "@/entrypoints/utils/steamAgeCheck.ts";
 import type {HealthProblem} from "@/entrypoints/utils/health.ts";
+import {isPricedSearchRow, readRowTraits} from "@/entrypoints/utils/steamGames.ts";
+import {readSteamCountry} from "@/entrypoints/utils/steamTraits.ts";
 import {
-    incrementCounter,
     waitForAllElements,
     waitForElement,
     waitForPageLoad
@@ -34,14 +35,11 @@ export default defineContentScript({
         if (!oncePerPageRun('_mySteamContentScriptInjected' as keyof Window)) {
             return;
         }
-        // On every Steam store page, not just the extension's own tabs: the
-        // popup's "Log in" link lands a signed-in user on the store, and that
-        // visit alone should settle the indicator. Never awaited here, so it
-        // can't delay (or fail) a claim.
+        // On every store page, so a sign-in through the popup's "Log in" link settles the
+        // indicator. Not awaited here, so it can't delay or fail a claim.
         const loginStateDetected = detectAndRecordLoginState(Platforms.Steam);
         onClaimMessage({ getFreeGames: getFreeGamesList, claimGames: () => claimCurrentFreeGame() });
-        // A claim tab that answered Steam's age check lands here again, and
-        // the claim goes on (see answerAgeCheck).
+        // A claim tab that answered Steam's age check lands here again, and the claim goes on.
         const sessionStore = pageSessionStorage();
         if (sessionStore && takeAgeCheckMark(sessionStore, location.href, Date.now())) {
             void claimCurrentFreeGame(true);
@@ -52,10 +50,8 @@ export default defineContentScript({
             }
         });
 
-        // On Steam's activation page the background opened with a key from an
-        // IndieGala gift (see handleGiftKeys): agree, submit, and report what
-        // Steam answered. The background kept the key before opening this tab,
-        // so a report that never arrives loses nothing; the tab closes anyway.
+        // For an IndieGala gift key. The background kept the key before opening this tab, so a
+        // report that never arrives loses nothing.
         async function activateKey(title: string) {
             try {
                 await waitForPageLoad();
@@ -116,11 +112,13 @@ export default defineContentScript({
             const loginState = await loginStateDetected;
             let gamesArr: FreeGame[] = [];
             freeGames?.forEach((freeGame) => {
+                if (isPricedSearchRow(freeGame)) return;
                 const newFreeGame = {
                     link: freeGame.href ?? '',
                     img: freeGame.getElementsByTagName('img')[0]?.src ?? '',
                     title: freeGame.querySelector('span.title')?.innerHTML ?? '',
-                    platform: Platforms.Steam
+                    platform: Platforms.Steam,
+                    traits: readRowTraits(freeGame)
                 };
                 gamesArr.push(newFreeGame);
             });
@@ -128,20 +126,20 @@ export default defineContentScript({
                 await closeCurrentTab();
                 return;
             }
-            await setStorageItem("steamGames", gamesArr);
+            // The background stores the list, with what it looks up for the skip rules.
             // An inconclusive read must not block claiming, so only a definite
             // "signed out" reports loggedIn: false upstream.
             const freeGamesResponse: FreeGamesResponse = {
                 freeGames: gamesArr,
-                loggedIn: loginState !== false
+                loggedIn: loginState !== false,
+                country: readSteamCountry(document.querySelector('#application_config')?.getAttribute('data-config'))
             };
             await browser.runtime.sendMessage({
                 target: 'background',
                 action: 'claimFreeGames',
                 data: freeGamesResponse
             });
-            // Nothing further needed from this tab — background opens its own
-            // claim tab(s) for whatever this reported.
+            // The background opens its own claim tabs for what this reported.
             await closeCurrentTab();
         }
 
@@ -152,14 +150,8 @@ export default defineContentScript({
                 return;
             }
             const buyOptions = await waitForAllElements(document, "div.game_area_purchase_game");
-            if (!buyOptions) {
-                await closeCurrentTab();
-                return;
-            }
-
-            for (const buyOption of buyOptions) {
+            for (const buyOption of buyOptions ?? []) {
                 if (buyOption && isCurrentGameFree(buyOption)) {
-                    // Find the "Add to Account" anchor
                     const anchor = await waitForElement(buyOption, "div.btn_addtocart a");
                     if (!anchor) continue;
 
@@ -167,12 +159,23 @@ export default defineContentScript({
                     break;
                 }
             }
+            // Read from the whole page, hidden options too, so a free offer the claim couldn't use isn't called missing.
+            const isFreeOfferShown = Array.from(document.querySelectorAll("div.game_area_purchase_game")).some(isCurrentGameFree);
+            if (!isFreeOfferShown) await reportNoFreeOffer();
             await closeCurrentTab();
         }
 
-        // Steam's age check stands where the game's page should be (#116, see
-        // steamAgeCheck.ts). It's answered once; shown again, or the answer
-        // leading nowhere, the claim is reported and the tab closes.
+        // Never throws: the tab must still close after it.
+        async function reportNoFreeOffer() {
+            try {
+                await browser.runtime.sendMessage({ target: "background", action: "steamClaimNoFreeOffer" });
+            } catch (error: unknown) {
+                console.error("[steam] couldn't report the missing free offer:", error);
+            }
+        }
+
+        // Answered once: shown again, or the answer leading nowhere, the claim is reported and
+        // the tab closes.
         async function answerAgeCheck(isShownAgain: boolean) {
             if (isShownAgain) {
                 await reportHealth("changed", "Steam's age check came back after it was answered");
@@ -210,10 +213,8 @@ export default defineContentScript({
             }
         }
 
-        // "Add to Account" is javascript:addToCart(<subid>), which submits a
-        // form and navigates; this tab would close before Steam answered and
-        // cancel it. The background sends that form instead and answers once
-        // Steam has (see steamFreeLicense.ts), so the tab closes after that.
+        // "Add to Account" submits a form and navigates, so closing the tab right after would
+        // cancel it; the background sends the form and answers once Steam has.
         async function addFreeGame(href: string) {
             const match = href.match(/^javascript:\s*addToCart\(\s*(\d+)\s*\)\s*;?\s*$/i);
             if (!match) {
@@ -232,7 +233,7 @@ export default defineContentScript({
             }
             const outcome = parseSteamFreeLicenseOutcome(answer);
             if (outcome === "sent") {
-                await incrementCounter();
+                await reportClaimConfirmed({platform: Platforms.Steam});
                 await reportHealth();
             } else if (outcome === "no-form") {
                 await reportHealth("changed", "no free-license form for Add to Account");
@@ -242,7 +243,6 @@ export default defineContentScript({
             // "signed-out": the page's header has recorded that already.
         }
 
-        // The claim's outcome for the popup's health and the activity log.
         // Never throws: the tab must still close after it.
         async function reportHealth(problem?: HealthProblem, note?: string) {
             try {

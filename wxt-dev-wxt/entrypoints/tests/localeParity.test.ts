@@ -5,15 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogMessage } from './fakeI18n';
 
-// Checks every translation in public/_locales against the English catalog.
-// With English alone it passes trivially; it is there for the day a
-// translation arrives, to catch what would break the popup or the extension.
-
 const LOCALES_DIR = fileURLToPath(new URL('../../public/_locales', import.meta.url));
 const DEFAULT_LOCALE = 'en';
 // addons.mozilla.org rejects longer names; the Chrome Web Store, longer descriptions.
 const MAX_NAME_LENGTH = 45;
 const MAX_DESCRIPTION_LENGTH = 132;
+const MAX_BADGE_LENGTH = 4;
+const EM_DASH = '\u2014';
 const KEY_PATTERN = /^[A-Za-z0-9_]+$/;
 const NAMED_PLACEHOLDER = /\$([A-Za-z0-9_@]+)\$/g;
 
@@ -49,9 +47,8 @@ function definedPlaceholders(entry: CatalogMessage): Record<string, string> {
   );
 }
 
-// Named placeholders are expanded first, then `$$` is a dollar sign. A `$`
-// left after that is a positional substitution the code never passes: "$2"
-// would print as nothing.
+// Named placeholders expand first, then `$$` is a dollar sign; a `$` left after that is a positional
+// substitution the code never passes ("$2" would print as nothing).
 function hasStrayDollar(message: string): boolean {
   return message.replace(NAMED_PLACEHOLDER, '').replace(/\$\$/g, '').includes('$');
 }
@@ -126,6 +123,15 @@ describe.each(locales)('_locales/%s/messages.json', (locale) => {
 
   it(`keeps extDescription within ${MAX_DESCRIPTION_LENGTH} characters`, () => {
     expect(catalog.extDescription?.message.length).toBeLessThanOrEqual(MAX_DESCRIPTION_LENGTH);
+  });
+
+  it(`keeps badgeUpdated within ${MAX_BADGE_LENGTH} characters, all the toolbar badge shows`, () => {
+    expect(Array.from(catalog.badgeUpdated?.message ?? '').length).toBeLessThanOrEqual(MAX_BADGE_LENGTH);
+  });
+
+  // House style (CONTRIBUTING.md): an em dash reads as machine-written.
+  it('uses no em dash', () => {
+    expect(messagesWhere(catalog, (_key, entry) => entry.message.includes(EM_DASH))).toEqual([]);
   });
 
   // tPlural takes its plural rules from this, so counts follow the language

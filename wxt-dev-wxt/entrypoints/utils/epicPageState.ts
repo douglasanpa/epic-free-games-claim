@@ -1,33 +1,26 @@
+import { containsPhrase, type EpicLabels, hasLabel } from "@/entrypoints/utils/epicLabels.ts";
 import { findEpicGetButton, isEpicGameOwned } from "@/entrypoints/utils/helpers.ts";
 import { scrubText } from "@/entrypoints/utils/diagnosticText.ts";
-import { readEpicLoginState } from "@/entrypoints/utils/loginState.ts";
+import { withoutPrice } from "@/entrypoints/utils/epicCheckoutTrace.ts";
+import { isEpicSitePage, readEpicLoginState } from "@/entrypoints/utils/loginState.ts";
 
-// What an Epic claim tab is looking at, read from its markup (verified on
-// Epic's live pages and in its store bundle, Nov 30 2026; issue #54):
-// - "get" / "owned": the buy button, ready to claim or saying "In Library"
-// - "signedOut": the store's header says no one is signed in. "Get" then only
-//   leads to Epic's sign-in page, which ends the claim, and the date-of-birth
-//   gate is Epic's signed-out one (its pdp-main bundle, Dec 4 2026: signed
-//   in, it asks the account's age controls instead). Nothing to claim here.
-// - "gate": one of Epic's full-screen content gates (date of birth, age
-//   verification, parental PIN, region, ...) over an inert page. Only the
-//   user can pass it, so the claim waits for them as it does for a captcha.
-// - "unavailable": the region gate ("This content is currently unavailable in
-//   your platform or region.", #103, #106), which no one can pass from this
-//   account, so the claim ends without the user.
-// - "securityCheck": Cloudflare's "Just a moment..." page instead of the
-//   store. Also the user's to pass; the page reloads once they have.
-// - "loading": still deciding (a gate's spinner, a "Loading" buy button)
-// - "otherButton": a buy button with another label ("Unavailable", ...)
-// - "unknown": no buy button at all
+// "signedOut": "Get" would only lead to Epic's sign-in page, and the date-of-birth gate is the signed-out one
+// (signed in, Epic asks the account's age controls). Only the user can pass a "gate" or Cloudflare's
+// "securityCheck" (which reloads the page once passed); no one can pass the region gate ("unavailable") or
+// Epic's "content unavailable" page ("pageError"), which went away within minutes (#336, #386).
+// "notFound", a /site/ page (isEpicSitePage), proves little on one sighting (#159): tried again tomorrow.
+// "priced": the page sells the game ("Buy Now"), as after a sale ends (#186).
 export type EpicPageState =
     | { kind: "get"; button: HTMLButtonElement }
     | { kind: "owned" }
     | { kind: "signedOut" }
     | { kind: "gate"; heading: string }
     | { kind: "unavailable" }
+    | { kind: "pageError" }
+    | { kind: "notFound" }
     | { kind: "securityCheck" }
     | { kind: "loading" }
+    | { kind: "priced"; label: string }
     | { kind: "otherButton"; label: string }
     | { kind: "unknown" };
 
@@ -40,49 +33,47 @@ const GATE_LOADING_SELECTOR = '[data-testid="content-gate-loading"]';
 // into ordinary pages too.
 const SECURITY_CHECK_SELECTOR = ".cf_challenge_container, #challenge-form, #challenge-running";
 const SECURITY_CHECK_TITLE = /^just a moment/i;
-// Claim tabs open Epic's pages in English (withEpicEnglishLocale).
-const REGION_GATE_TEXT = /unavailable in your (?:platform or )?region/i;
+// The box holding the price, the sale's end and the buy button.
+const PURCHASE_AREA_SELECTOR = 'section[class*="_sidebar_"]';
 const MAX_TEXT_LENGTH = 80;
 const MIN_HEADING_LENGTH = 12;
+const MAX_PURCHASE_LABELS = 4;
+const MAX_PURCHASE_LABEL_LENGTH = 30;
 
-export function readEpicPage(doc: Document): EpicPageState {
+export function readEpicPage(doc: Document, labels: EpicLabels): EpicPageState {
     if (isSecurityCheck(doc)) return { kind: "securityCheck" };
+    if (isEpicSitePage(doc)) return { kind: "notFound" };
     if (readEpicLoginState(doc) === false) return { kind: "signedOut" };
-    return readEpicPageContent(doc);
+    return readEpicPageContent(doc, labels);
 }
 
-// What the page shows, signed in or not: the canary, signed out, says so
-// when "Get" is missing.
-export function readEpicPageContent(doc: Document): EpicPageState {
+// Signed in or not: the canary, signed out, uses it to say what shows when "Get" is missing.
+export function readEpicPageContent(doc: Document, labels: EpicLabels): EpicPageState {
     if (isSecurityCheck(doc)) return { kind: "securityCheck" };
     const gate = doc.querySelector<HTMLElement>(CONTENT_GATE_SELECTOR);
-    if (gate) return isRegionGate(gate) ? { kind: "unavailable" } : { kind: "gate", heading: gateHeading(gate) };
+    if (gate) return readGate(gate, labels);
     if (doc.querySelector(GATE_LOADING_SELECTOR)) return { kind: "loading" };
-    const button = findEpicGetButton(doc);
+    const button = findEpicGetButton(doc, labels);
     if (button) return { kind: "get", button };
-    if (isEpicGameOwned(doc)) return { kind: "owned" };
+    if (isEpicGameOwned(doc, labels)) return { kind: "owned" };
     const label = buyButtonLabel(doc);
     if (label === null) return { kind: "unknown" };
-    return label.toLowerCase() === "loading" ? { kind: "loading" } : { kind: "otherButton", label };
+    if (hasLabel(labels.loading, label)) return { kind: "loading" };
+    return hasLabel(labels.buyNow, label) ? { kind: "priced", label } : { kind: "otherButton", label };
 }
 
-// Whether waiting longer could change nothing the claim acts on: "Get" and
-// "In Library" are acted on, a signed-out store or the region gate ends the
-// claim, a gate or a check goes to the user. Another
-// label or no button may still be the page loading, so it's waited out.
+// Another label or no button may still be the page loading, so it's waited out.
 export function isEpicPageSettled(state: EpicPageState): boolean {
     return state.kind === "get" || state.kind === "owned" || state.kind === "signedOut" || state.kind === "unavailable"
-        || isEpicUserCheck(state);
+        || state.kind === "pageError" || state.kind === "notFound" || isEpicUserCheck(state);
 }
 
 export function isEpicUserCheck(state: EpicPageState): state is EpicUserCheck {
     return state.kind === "gate" || state.kind === "securityCheck";
 }
 
-// For a problem report (English, like the rest of the diagnostics): what the
-// page showed, from Epic's own labels and the page's title and path only.
-// Never the page's body text (Cloudflare's shows the user's IP address) or
-// its query (a checkout's purchase token).
+// Epic's labels and the page's title and path only: never the body text (Cloudflare's shows the user's
+// IP address) or the query (a checkout's purchase token).
 export function describeEpicPage(state: EpicPageState, doc: Document): string {
     switch (state.kind) {
         case "get":
@@ -95,29 +86,55 @@ export function describeEpicPage(state: EpicPageState, doc: Document): string {
             return `Epic gate "${state.heading}"`;
         case "unavailable":
             return "not available in this region or platform";
+        case "pageError":
+            return 'Epic\'s "content unavailable" page';
+        case "notFound":
+            return `no product page, at ${pageAddress(doc)}`;
         case "securityCheck":
             return "Cloudflare security check";
         case "loading":
             return "still loading";
+        case "priced":
+            return `buy button "${state.label}": sold, not free`;
         case "otherButton":
-            return `buy button "${state.label}"`;
+            return `buy button "${state.label}"${pageLanguageNote(doc)}`;
         case "unknown":
-            return `no buy button; page "${clean(doc.title)}" at ${pageAddress(doc)}`;
+            return `no buy button; page "${clean(doc.title)}" at ${pageAddress(doc)}; purchase area: ${describePurchaseArea(doc)}`;
     }
+}
+
+// Its buttons' labels only: the box also shows prices.
+function describePurchaseArea(doc: Document): string {
+    const area = doc.querySelector(PURCHASE_AREA_SELECTOR);
+    if (!area) return "none";
+    const labels = Array.from(area.querySelectorAll("button"))
+        .map((button) => scrubText(withoutPrice(button.getAttribute("aria-label") || button.textContent || ""), MAX_PURCHASE_LABEL_LENGTH))
+        .filter((label) => label.length > 0)
+        .slice(0, MAX_PURCHASE_LABELS);
+    return labels.length ? labels.map((label) => `"${label}"`).join(", ") : "no buttons";
 }
 
 function isSecurityCheck(doc: Document): boolean {
     return SECURITY_CHECK_TITLE.test(doc.title.trim()) || doc.querySelector(SECURITY_CHECK_SELECTOR) !== null;
 }
 
-// Its message can be the gate's label as well as its text.
-function isRegionGate(gate: HTMLElement): boolean {
-    return REGION_GATE_TEXT.test(`${gate.getAttribute("aria-label") ?? ""} ${(gate.textContent ?? "").replace(/\s+/g, " ")}`);
+// The region message contains the error one's words in some languages, so it is read first.
+function readGate(gate: HTMLElement, labels: EpicLabels): EpicPageState {
+    if (isRegionGate(gate, labels)) return { kind: "unavailable" };
+    if (isErrorGate(gate, labels)) return { kind: "pageError" };
+    return { kind: "gate", heading: gateHeading(gate) };
 }
 
-// The gate's message ("Enter your date of birth to continue"): its first
-// line of text that isn't the game's title (the dialog's label, also on its
-// card) or a field's placeholder.
+// Its message can be the gate's label as well as its text.
+function isRegionGate(gate: HTMLElement, labels: EpicLabels): boolean {
+    return containsPhrase(labels.regionGate, `${gate.getAttribute("aria-label") ?? ""} ${gate.textContent ?? ""}`);
+}
+
+function isErrorGate(gate: HTMLElement, labels: EpicLabels): boolean {
+    return [gate.getAttribute("aria-label") ?? "", ...leafTexts(gate)].some((text) => hasLabel(labels.errorGate, text));
+}
+
+// The first line that isn't the game's title (the gate's label, also on its card) or a field's placeholder.
 function gateHeading(gate: HTMLElement): string {
     const title = (gate.getAttribute("aria-label") ?? "").trim();
     const heading = leafTexts(gate).find((text) => text !== title && text.length >= MIN_HEADING_LENGTH);
@@ -134,6 +151,11 @@ function leafTexts(root: HTMLElement): string[] {
 function buyButtonLabel(doc: Document): string | null {
     const button = doc.querySelector<HTMLElement>(BUY_BUTTON_SELECTOR);
     return button ? clean(button.textContent ?? "") : null;
+}
+
+function pageLanguageNote(doc: Document): string {
+    const lang = clean(doc.documentElement?.lang ?? "");
+    return lang && !/^en\b/i.test(lang) ? `, page in ${lang}` : "";
 }
 
 function pageAddress(doc: Document): string {

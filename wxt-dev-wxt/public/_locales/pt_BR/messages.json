@@ -1,6 +1,6 @@
 {
   "extName": {
-    "message": "Free Game Claimer: jogos grátis Epic, Steam"
+    "message": "Free Game Claimer: Epic, Steam, GOG, Prime"
   },
   "extDescription": {
     "message": "Resgate jogos grátis da Epic Games Store, Steam, GOG, IndieGala e Prime Gaming automaticamente. Basta ficar conectado."
@@ -87,6 +87,19 @@
   "newGamesNone": {
     "message": "nenhum jogo novo"
   },
+  "lastCheckSummary": {
+    "message": "$CHECKED$, $FOUND$",
+    "placeholders": {
+      "checked": {
+        "content": "$1",
+        "example": "Checked at 14:05"
+      },
+      "found": {
+        "content": "$2",
+        "example": "2 new games"
+      }
+    }
+  },
   "gameNewTag": {
     "message": "Novo"
   },
@@ -104,6 +117,24 @@
   },
   "freeGamesTab": {
     "message": "Jogos grátis"
+  },
+  "claimedTab": {
+    "message": "Resgatados"
+  },
+  "claimedEmpty": {
+    "message": "Os jogos que a extensão resgatar aparecem aqui."
+  },
+  "claimedSearchLabel": {
+    "message": "Pesquisar jogos resgatados"
+  },
+  "claimedSearchEmpty": {
+    "message": "Nenhum jogo resgatado corresponde."
+  },
+  "claimedOlderNote": {
+    "message": "Podem faltar jogos resgatados antes da versão 4.3."
+  },
+  "claimedExport": {
+    "message": "Exportar CSV"
   },
   "autoClaimSwitch": {
     "message": "Resgate automático"
@@ -124,10 +155,34 @@
     "message": "Verificando…"
   },
   "listOnlySwitch": {
-    "message": "Apenas listar jogos"
+    "message": "Listar sem resgatar"
   },
-  "listOnlyHint": {
-    "message": "Verifica as lojas e lista os jogos grátis; resgate cada um no card dele."
+  "notifyNewGamesSwitch": {
+    "message": "Avisar sobre jogos novos"
+  },
+  "freeGamesPageLink": {
+    "message": "Ver todos os jogos grátis"
+  },
+  "notificationsRequestFailed": {
+    "message": "O navegador não permitiu que esta extensão mostre notificações. Permita-as nas configurações de extensões do navegador e tente de novo."
+  },
+  "newGamesNoticeTitle_one": {
+    "message": "$COUNT$ jogo grátis novo",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "1"
+      }
+    }
+  },
+  "newGamesNoticeTitle_other": {
+    "message": "$COUNT$ jogos grátis novos",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
   },
   "scheduleCheckLabel": {
     "message": "Verificar"
@@ -219,7 +274,7 @@
     "message": "Ver o que houve"
   },
   "healthNetworkHelp": {
-    "message": "A extensão não conseguiu se conectar à $STORE$, nem tentando de novo. Isso costuma se resolver sozinho. Se continuar, confira se a $STORE$ abre neste navegador e se uma VPN, um filtro de DNS ou um bloqueador de anúncios está bloqueando.",
+    "message": "A extensão não conseguiu se conectar à loja $STORE$, nem tentando de novo. Isso costuma se resolver sozinho. Se continuar, confira se a loja $STORE$ abre neste navegador e se uma VPN, um filtro de DNS ou um bloqueador de anúncios está bloqueando.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -228,7 +283,7 @@
     }
   },
   "healthChangedHelp": {
-    "message": "A $STORE$ respondeu de um jeito que a extensão não reconhece, então a loja provavelmente mudou. A extensão precisa de uma atualização: por favor, avise.",
+    "message": "A loja $STORE$ respondeu de um jeito que a extensão não reconhece, então algo provavelmente mudou na loja. A extensão precisa de uma atualização: por favor, avise.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -237,7 +292,7 @@
     }
   },
   "healthCaptchaHelp": {
-    "message": "A $STORE$ quer que você resolva um captcha na aba aberta. Resolva lá e o resgate termina sozinho.",
+    "message": "A loja $STORE$ quer que você resolva um captcha na aba aberta. Resolva lá e o resgate termina sozinho.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -246,7 +301,7 @@
     }
   },
   "healthActionHelp": {
-    "message": "A $STORE$ quer que você faça algo na página de um jogo antes, como confirmar sua idade ou passar por uma verificação de segurança. Faça isso na aba aberta e o resgate termina sozinho, ou toque em \"Tentar de novo\" depois.",
+    "message": "A loja $STORE$ quer que você faça algo na página de um jogo antes, como confirmar sua idade ou passar por uma verificação de segurança. Faça isso na aba aberta e o resgate termina sozinho, ou clique em \"Tentar de novo\" depois.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -255,7 +310,7 @@
     }
   },
   "healthUnfinishedHelp": {
-    "message": "Um resgate na $STORE$ parou antes de o jogo ser adicionado. Toque em Tentar de novo, ou ele é tentado de novo na próxima verificação.",
+    "message": "Um resgate na loja $STORE$ parou antes de o jogo ser adicionado. Clique em Tentar de novo, ou ele é tentado de novo na próxima verificação.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -264,7 +319,7 @@
     }
   },
   "healthActionHelpListOnly": {
-    "message": "A $STORE$ quer que você faça algo na página de um jogo antes, como confirmar sua idade ou passar por uma verificação de segurança. Faça isso na aba aberta e o resgate termina sozinho, ou toque em \"Resgatar\" no card do jogo depois.",
+    "message": "A loja $STORE$ quer que você faça algo na página de um jogo antes, como confirmar sua idade ou passar por uma verificação de segurança. Faça isso na aba aberta e o resgate termina sozinho, ou clique em \"Resgatar\" no card do jogo depois.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -273,7 +328,7 @@
     }
   },
   "healthUnfinishedHelpListOnly": {
-    "message": "Um resgate na $STORE$ parou antes de o jogo ser adicionado. Toque em \"Resgatar\" no card do jogo para tentar de novo.",
+    "message": "Um resgate na loja $STORE$ parou antes de o jogo ser adicionado. Clique em \"Resgatar\" no card do jogo para tentar de novo.",
     "placeholders": {
       "store": {
         "content": "$1",
@@ -291,10 +346,28 @@
     "message": "Fechar"
   },
   "healthEpicGetButtonMissing": {
-    "message": "Não foi possível encontrar o botão \"Get\" na página de um jogo grátis"
+    "message": "Não foi possível encontrar o botão \"Obter\" na página de um jogo grátis"
   },
   "healthEpicCheckoutUnfinished": {
     "message": "O checkout da Epic não terminou; nova tentativa amanhã"
+  },
+  "healthNotFree": {
+    "message": "Não é grátis para você"
+  },
+  "healthNotFreeHelp": {
+    "message": "O checkout da loja $STORE$ mostrou um preço para um jogo que a extensão listou como grátis, então a extensão não fez o pedido. Ela vai tentar resgatar esse jogo de novo mais tarde.",
+    "placeholders": {
+      "store": {
+        "content": "$1",
+        "example": "Epic Games"
+      }
+    }
+  },
+  "healthEpicNotFree": {
+    "message": "O checkout da Epic mostrou um preço, então nenhum pedido foi feito"
+  },
+  "healthEpicOrderUnchecked": {
+    "message": "A extensão não conseguiu conferir o preço no checkout da Epic, então nenhum pedido foi feito; nova tentativa amanhã"
   },
   "healthEpicCaptcha": {
     "message": "A Epic quer que você resolva um captcha na aba aberta para concluir o resgate"
@@ -315,7 +388,7 @@
     "message": "Qualquer"
   },
   "steamMinRatingOption": {
-    "message": "$PERCENT$%+ · $RATING$",
+    "message": "$PERCENT$%+ ($RATING$)",
     "placeholders": {
       "percent": {
         "content": "$1",
@@ -328,7 +401,7 @@
     }
   },
   "steamMinRatingCustom": {
-    "message": "$PERCENT$%+ · Personalizado",
+    "message": "$PERCENT$%+ (personalizado)",
     "placeholders": {
       "percent": {
         "content": "$1",
@@ -349,13 +422,13 @@
     "message": "Bem negativas"
   },
   "epicSales": {
-    "message": "Promoções de 100% por tempo limitado"
+    "message": "Promoções de 100%"
   },
   "epicAndroid": {
-    "message": "Jogos grátis para Android"
+    "message": "Jogos para Android"
   },
   "epicIos": {
-    "message": "Jogos grátis para iPhone e iPad (só na UE)"
+    "message": "Jogos para iOS (só na UE)"
   },
   "accessRequestFailed": {
     "message": "O navegador não permitiu que esta extensão use $SITE$. Permita a extensão nesse site nas configurações de extensões do navegador e tente de novo.",
@@ -414,7 +487,7 @@
     }
   },
   "indieGalaSteamKeyOwned": {
-    "message": "Jogo da chave Steam já na conta: $GAME$ ($DATE$)",
+    "message": "Você já tem o jogo desta chave Steam: $GAME$ ($DATE$)",
     "placeholders": {
       "game": {
         "content": "$1",
@@ -558,7 +631,7 @@
     "message": "Tentar de novo"
   },
   "pendingDismiss": {
-    "message": "Dispensar"
+    "message": "Remover"
   },
   "pendingReasonSteamInvalid": {
     "message": "A Steam diz que a chave não é válida"
@@ -585,7 +658,7 @@
     "message": "A ativação na Steam não terminou"
   },
   "pendingReasonGiftNotShown": {
-    "message": "Ganho na roleta; o presente ainda não apareceu em G. Giveaway"
+    "message": "Ganho na Roda da Fortuna; o presente ainda não apareceu na aba G. Giveaway"
   },
   "pendingReasonGiftPageNotOpened": {
     "message": "A página do presente não abriu"
@@ -680,20 +753,20 @@
       }
     }
   },
-  "whatsNewListOnly": {
-    "message": "Ative \"$SWITCH$\" para resgatar só os jogos que você escolher, cada um no card dele.",
+  "whatsNewSkipGames": {
+    "message": "Use \"$GROUP$\" nas Configurações para deixar de resgatar jogos da Steam com conteúdo gerado por IA ou adulto, nota baixa ou os marcadores que você escolher.",
     "placeholders": {
-      "switch": {
+      "group": {
         "content": "$1",
-        "example": "Only list games"
+        "example": "Skip games"
       }
     }
   },
-  "whatsNewEpicOneByOne": {
-    "message": "Os jogos da Epic são resgatados um de cada vez, com uma pausa entre eles, para aparecerem menos captchas."
+  "whatsNewSkippedCard": {
+    "message": "Um jogo pulado continua na sua lista, e você ainda pode resgatá-lo no card dele."
   },
-  "whatsNewSteamFixed": {
-    "message": "Os resgates na Steam foram corrigidos: os jogos grátis agora são adicionados à sua conta."
+  "whatsNewNoStuckCheck": {
+    "message": "Uma verificação não fica mais travada quando uma loja não responde."
   },
   "whatsNewGotIt": {
     "message": "Entendi"
@@ -738,7 +811,7 @@
     "description": "Status line on the welcome card while a claiming run is going."
   },
   "welcomeAutoClaimOff": {
-    "message": "O resgate automático está desativado: toque em Resgatar agora para resgatar.",
+    "message": "O resgate automático está desativado: clique em Resgatar agora para resgatar.",
     "description": "Status line on the welcome card when the Auto-claim switch is off. Names the Claim now button."
   },
   "welcomeGotIt": {
@@ -748,5 +821,83 @@
   "welcomeHowItWorks": {
     "message": "Como funciona",
     "description": "Link on the welcome card to the setup page on the website. Shares a row with the buttons: keep it short."
+  },
+  "skipRulesTitle": {
+    "message": "Pular jogos"
+  },
+  "skipRulesOn": {
+    "message": "Ativado"
+  },
+  "skipRulesOff": {
+    "message": "Desativado"
+  },
+  "skipRulesHint": {
+    "message": "Só jogos da Steam."
+  },
+  "skipAiDisclosed": {
+    "message": "Conteúdo gerado por IA"
+  },
+  "skipMature": {
+    "message": "Conteúdo adulto"
+  },
+  "skipTagsLabel": {
+    "message": "Marcadores:"
+  },
+  "skipTagHorror": {
+    "message": "Terror"
+  },
+  "skipTagAnime": {
+    "message": "Anime"
+  },
+  "skipTagVisualNovel": {
+    "message": "Romance Visual"
+  },
+  "skipTagDatingSim": {
+    "message": "Simulador de Encontros"
+  },
+  "skipTagEarlyAccess": {
+    "message": "Acesso Antecipado"
+  },
+  "skipTagCasual": {
+    "message": "Casual"
+  },
+  "skipTagPuzzle": {
+    "message": "Quebra-Cabeça"
+  },
+  "skipTagSimulation": {
+    "message": "Simulação"
+  },
+  "skipTagStrategy": {
+    "message": "Estratégia"
+  },
+  "skipTagSports": {
+    "message": "Esportes"
+  },
+  "skipTagRacing": {
+    "message": "Corrida"
+  },
+  "skipTagShooter": {
+    "message": "Tiro"
+  },
+  "skipTagSurvival": {
+    "message": "Sobrevivência"
+  },
+  "skipTagMmo": {
+    "message": "Multijogador Massivo"
+  },
+  "gameSkipped": {
+    "message": "Pulado: $REASON$",
+    "placeholders": {
+      "reason": { "content": "$1", "example": "conteúdo adulto" }
+    }
+  },
+  "skipReasonAi": {
+    "message": "IA generativa"
+  },
+  "skipReasonMature": {
+    "message": "conteúdo adulto"
+  },
+  "skipReasonRating": {
+    "message": "nota"
   }
 }

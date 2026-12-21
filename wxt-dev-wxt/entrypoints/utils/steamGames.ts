@@ -1,9 +1,9 @@
 import {parse} from 'node-html-parser';
-import {FreeGame} from "@/entrypoints/types/freeGame.ts";
+import {FreeGame, GameTraits} from "@/entrypoints/types/freeGame.ts";
 import {Platforms} from "@/entrypoints/enums/platforms.ts";
 import {LoginState, readSteamLoginState} from "@/entrypoints/utils/loginState.ts";
 
-// When a claim tab last tried each listed game, by link (see claimSteamGames).
+// When a claim tab last tried each listed game, by link.
 export const STEAM_CLAIM_ATTEMPTS_KEY = "steamClaimAttempts";
 
 export const STEAM_GAMES_URL =
@@ -15,22 +15,53 @@ export function parseSteamLoginState(html: string): LoginState {
   return readSteamLoginState(parse(html));
 }
 
-// The search page's result list, present whether or not anything is free.
-// Missing means the page changed (or isn't the search page at all).
+// Present whether or not anything is free: missing means the page changed.
 export function hasSteamResultList(html: string): boolean {
   return parse(html).querySelector('div#search_result_container') !== null;
 }
 
-// A search result's link carries a navigation token (?snr=…) that encodes
-// its position on the page; the link keys a game's claim attempts, so it's
-// kept without the query.
+// A result's link carries a position token (?snr=…), and the link keys a game's claim attempts.
 function withoutQuery(link: string): string {
   const url = new URL(link);
   return `${url.origin}${url.pathname}`;
 }
 
-// Parses the free-games search page; null when the result container has no rows
-// (the page layout changed or the search returned nothing).
+function readIdList(value: string | null | undefined): number[] | null {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((id): id is number => Number.isInteger(id)) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Steam leaves data-ds-descids out of a game without content descriptors, so a row whose tags
+// read fine and has none has no mature content; a row whose ids can't be read tells nothing.
+// A parsed row or a live one: the store tab reads its rows from the page.
+export function readRowTraits(row: {getAttribute(name: string): string | null | undefined}): GameTraits {
+  const tagIds = readIdList(row.getAttribute('data-ds-tagids'));
+  if (tagIds === null) return {};
+  const descriptors = row.getAttribute('data-ds-descids');
+  const contentDescriptorIds = descriptors == null ? [] : readIdList(descriptors);
+  return contentDescriptorIds === null ? {tagIds} : {tagIds, contentDescriptorIds};
+}
+
+type SearchRow = { querySelector(selector: string): { getAttribute(name: string): string | null | undefined } | null };
+
+// The search also returns a game whose free package is sold on another app's page, with its own price (#350).
+// A price that doesn't read keeps the row, so a layout change can't empty the list.
+export function isPricedSearchRow(row: SearchRow): boolean {
+  return (searchRowPrice(row) ?? 0) > 0;
+}
+
+// In the currency's smallest unit; null when the row has no price that reads.
+export function searchRowPrice(row: SearchRow): number | null {
+  const price = row.querySelector('[data-price-final]')?.getAttribute('data-price-final') ?? '';
+  return /^\d+$/.test(price) ? Number(price) : null;
+}
+
+// Null when the result container has no rows: the layout changed or the search found nothing.
 export function parseSteamFreeGames(html: string): FreeGame[] | null {
   const root = parse(html);
 
@@ -56,12 +87,13 @@ export function parseSteamFreeGames(html: string): FreeGame[] | null {
         imgEl?.getAttribute('data-lazy')?.trim() ||
         '';
 
-    if (href && title) {
+    if (href && title && !isPricedSearchRow(node)) {
       gamesArr.push({
         link: withoutQuery(resolveUrl(href)),
         img: imgRaw ? resolveUrl(imgRaw) : '',
         title,
         platform: Platforms.Steam,
+        traits: readRowTraits(node),
       });
     }
     }

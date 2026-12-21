@@ -22,7 +22,7 @@ import {
   reportClipboardText,
 } from './problemReport';
 
-// Shown: never OK, or failing for more than 20 hours (see activeProblem).
+// Shown: never OK, or failing for more than 20 hours.
 const NETWORK_FAILURE: PlatformHealth = {
   lastOkAt: null,
   lastError: {
@@ -85,10 +85,20 @@ describe('describeHealth', () => {
   it('adds the claim tab\'s note on what its page showed', () => {
     const health: PlatformHealth = {
       lastOkAt: null,
-      lastError: { problem: 'changed', detail: 'buy button "Unavailable"', detailKey: 'healthEpicGetButtonMissing', at: '2026-11-27T19:40:53.258Z' },
+      lastError: { problem: 'changed', detail: 'buy button "Unavailable"', detailKey: 'healthEpicGetButtonMissing', at: '2026-11-27T19:40:53.258Z', since: '2026-11-26T19:40:53.258Z' },
     };
 
-    expect(describeHealth(health)).toBe('changed at 2026-11-27T19:40:53.258Z: healthEpicGetButtonMissing (buy button "Unavailable") (never OK)');
+    expect(describeHealth(health)).toBe('changed at 2026-11-27T19:40:53.258Z, failing since 2026-11-26T19:40:53.258Z: healthEpicGetButtonMissing (buy button "Unavailable") (never OK)');
+  });
+
+  // A first missing buy button waits for a second one; a fresh install has no OK yet.
+  it('lists a problem not shown yet on a store that never had an OK', () => {
+    const health: PlatformHealth = {
+      lastOkAt: null,
+      lastError: { problem: 'changed', detail: 'no buy button', detailKey: 'healthEpicGetButtonMissing', at: '2026-12-17T11:21:00.000Z', since: '2026-12-17T11:21:00.000Z' },
+    };
+
+    expect(describeHealth(health)).toBe('never OK; not shown yet: changed at 2026-12-17T11:21:00.000Z: healthEpicGetButtonMissing (no buy button)');
   });
 
   it('treats a problem older than the last success as cleared', () => {
@@ -115,8 +125,7 @@ describe('buildReportUrl', () => {
 });
 
 // Firefox: FGC declares to Mozilla that it collects no data, so nothing from
-// the browser goes into the form's address. The details go to the clipboard,
-// and the form's required Diagnostics field opens empty for the paste.
+// the browser goes into the form's address; the details go to the clipboard.
 describe('pasteReportUrl', () => {
   it('opens the form with only the template, leaving Diagnostics empty', () => {
     const url = new URL(pasteReportUrl());
@@ -219,8 +228,7 @@ describe('collectDiagnostics', () => {
     for (const platform of Object.values(Platforms)) expect(text).toContain(`${platform}: `);
   });
 
-  // "Doesn't run by itself" reports: whether it's on, how often, when it last
-  // ran, and whether the browser has the next check scheduled.
+  // For "Doesn't run by itself" reports.
   it('gives the schedule: switch, frequency, last run and next check', async () => {
     await setStorageItem('claimFrequency', 'daily');
     await setStorageItem('claimHour', 10);
@@ -278,9 +286,8 @@ describe('collectDiagnostics', () => {
     );
   });
 
-  // Which of this week's games were never tried, tried and failed, or claimed.
-  // Epic keeps its claims apart from its list, by product key (epicClaimed):
-  // issue #99's report showed every claimed game as "tried".
+  // Epic keeps its claims apart from its list, by product key (epicClaimed), so a
+  // report reading only the list shows every claimed game as "tried".
   it("lists a store's current free games with what happened to each", async () => {
     const link = (slug: string) => `https://store.epicgames.com/en-US/p/${slug}`;
     await setStorageItem('epicCheck', true);
@@ -313,6 +320,45 @@ describe('collectDiagnostics', () => {
     expect(await collectDiagnostics(grantedNothing)).toContain('  games: Pinlody Midnight Gold: not available here; Julai: not tried');
   });
 
+  // Nothing stores a switch's default, and runs read an untouched Steam or Epic switch as on.
+  it('reads untouched store switches as runs do: Steam and Epic on, the others off', async () => {
+    await setStorageItem('steamGames', [{ title: 'Starter Pack', link: 'https://store.steampowered.com/app/844890/' }]);
+
+    const text = await collectDiagnostics(grantedNothing);
+
+    expect(text).toContain('Steam: on, login unknown');
+    expect(text).toContain('  games: Starter Pack: not tried');
+    expect(text).toContain('Epic Games: on, login unknown');
+    expect(text).toContain('GOG: off');
+    expect(text).toContain('Prime Gaming: off');
+  });
+
+  it('says which rule skips a game', async () => {
+    await setStorageItem('steamCheck', true);
+    await setStorageItem('skipMature', true);
+    await setStorageItem('steamGames', [
+      { title: 'Dying Light - Hellraid', link: 'https://store.steampowered.com/app/1300710/', traits: { contentDescriptorIds: [2, 5] } },
+      { title: 'Starter Pack', link: 'https://store.steampowered.com/app/844890/', traits: { contentDescriptorIds: [] } },
+    ]);
+
+    expect(await collectDiagnostics(grantedNothing)).toContain(
+      '  games: Dying Light - Hellraid: skipped: mature content; Starter Pack: not tried',
+    );
+  });
+
+  it('lists the skip rules, and the AI one without its site access', async () => {
+    expect(await collectDiagnostics(grantedNothing)).toContain('Skip rules: none');
+
+    await setStorageItem('skipAiDisclosed', true);
+    await setStorageItem('skipMature', true);
+    await setStorageItem('steamMinPositivePercent', 70);
+    await setStorageItem('skipTags', ['horror', 'anime']);
+
+    expect(await collectDiagnostics(grantedNothing)).toContain(
+      'Skip rules: AI disclosure (no site access); mature content; min rating 70%; tags horror, anime',
+    );
+  });
+
   it('says when a Steam game was last tried', async () => {
     const link = 'https://store.steampowered.com/app/204450/Call_of_Juarez_Gunslinger/';
     await setStorageItem('steamCheck', true);
@@ -324,8 +370,8 @@ describe('collectDiagnostics', () => {
     );
   });
 
-  // Issue #100: IndieGala's attempts were never looked up, so every freebie
-  // read "not tried" even after its claim tab had answered.
+  // Without IndieGala's attempts, every freebie reads "not tried" even after its
+  // claim tab answered.
   it("gives IndieGala's freebies claimed, tried (when) or not tried", async () => {
     const link = (slug: string) => `https://freebies.indiegala.com/${slug}`;
     await setStorageItem('indieGalaCheck', true);
@@ -431,7 +477,7 @@ describe('problem-report issue form', () => {
     expect(form).toMatch(/^\s+id: diagnostics$/m);
   });
 
-  // Firefox reports came in with the old paste note left in place (#120, #122).
+  // So a Firefox report can't go out without the pasted diagnostics.
   it('requires Diagnostics and asks for the paste in its placeholder', () => {
     const form = readFileSync(fileURLToPath(new URL(`../../../.github/ISSUE_TEMPLATE/${REPORT_TEMPLATE}`, import.meta.url)), 'utf8');
     const field = form.slice(form.indexOf('id: diagnostics'));

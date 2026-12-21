@@ -1,7 +1,5 @@
-// What a store page shows while a captcha waits for the user (see
-// epic.content.ts): a small banner saying what to do, and a mark on the tab's
-// title so the tab stands out. Both go when the captcha does, or when the
-// claim gives up waiting: the title is never left changed.
+// A banner and a tab-title mark while a captcha waits. Both go when the captcha does or
+// the claim gives up waiting: the title is never left changed.
 
 // The Docker image's switch, read here instead of from dockerNotify.ts: a
 // second module sharing that module's exported binding makes the store build's
@@ -43,7 +41,7 @@ function styleBanner(banner: HTMLElement): void {
 }
 
 // As browsers read document.title back: whitespace stripped and collapsed,
-// so a mark on an empty title reads "⚠ Captcha ·", without its last space.
+// so a mark on an empty title reads "⚠ Captcha:", without its last space.
 function asRead(title: string): string {
     return title.replace(/\s+/g, " ").trim();
 }
