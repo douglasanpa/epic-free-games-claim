@@ -53,9 +53,10 @@ services:
       # gets all of them). Default: claimed,needs_user. "started" and
       # "run_finished" are chatty; add them, or use "all", only if you want them.
       # NOTIFY_EVENTS: "claimed,needs_user"
-      # The virtual screen (the default is a 1366x768 desktop). Over RDP, set it
-      # to the size your client asks for, or its picture stops after connecting
-      # (docker/README.md, "Set the desktop to the size your client asks for"):
+      # The virtual screen (the default is a 1366x768 desktop). Over RDP, a
+      # client of another size gets this one, drawn scaled and with borders
+      # (docker/README.md). Setting it to the size the client asks for is
+      # optional, and sharper:
       # WIDTH: "1366"
       # HEIGHT: "768"
     shm_size: 1gb

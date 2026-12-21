@@ -150,13 +150,35 @@ noVNC, by contrast, a pinch (or Ctrl+wheel on a computer) *is* the remote
 Chromium's zoom: it is remembered for that site, and Ctrl+0 in a tab of that
 site puts it back to 100%.
 
-**Set the desktop to the size your client asks for.** A client that asks for
-another size is moved to the desktop's when it connects. If it then asks again
--- the Windows App on Android does, a moment after connecting -- x11vnc refuses
-again, and xrdp 0.10.1 never finishes that second resize: the picture stops,
-black or frozen on its first frame, while your taps still reach the browser.
-xrdp 0.10.7 fixed it upstream; with the xrdp in this image, make the two sizes
-match:
+**A client of another size shows the desktop scaled, with borders.** Ask for
+1980x952 against a 1366x768 desktop and you get the desktop: xrdp moves the
+session to the desktop's size, refuses to change the Xvfb under it, and the
+client draws those 1366x768 in the middle of its window (or at its top left, in
+the FreeRDP used to measure this), with the rest of the window black. Nothing is
+cropped, and taps land where they look like they land. The log says it in three
+lines:
+
+```
+[INFO ] Layout from ClientLayout (geom=1980x952 #screens=1) : 0:(1980x952+0+0)
+[WARN ] VNC server resize failed - error code 1 [Resize is administratively prohibited]
+[WARN ] Resizing client to server
+```
+
+A client that asks again -- the Windows App on Android does, a moment after
+connecting -- gets a second `VNC server resize failed` and a second `Resizing
+client to server`, and then, with the xrdp this image has:
+
+```
+[INFO ] server_monitor_resize_done: Advancing server monitor resized.
+[INFO ] dynamic_monitor_process_queue: Clearing completed resize (w: 1980 x h: 952). It took 2106 milliseconds.
+```
+
+The picture keeps coming (measured: 0.10.1 stopped right before that second
+line, black with GFX and frozen without it, while taps still worked). So
+**setting the desktop to the size your client asks for is optional now**: it
+puts the desktop's own pixels on the phone's pixels, which is sharper, and it
+saves the scaling xrdp does otherwise. With xrdp 0.10.1 it was the only way to
+get a picture at all:
 
 1. Connect once and read the size the client asked for:
    `docker exec free-game-claimer grep 'Layout from ClientLayout' /tmp/xrdp.log`
@@ -165,19 +187,21 @@ match:
    container. Or, the other way round, set the client's resolution to the
    desktop's (the Windows App has a custom resolution in its display settings).
 
-A phone asks for its landscape size, so keep it in landscape: turned upright, it
-asks for the swapped size and the picture stops again. Turning dynamic resizing
-off in `docker/xrdp.ini` (`enable_dynamic_resizing=false`) is no way out: xrdp
-0.10.1 then drops the connection (SIGSEGV in the forked child) the first time
-the VNC module asks it to move the client, because that move needs a resize
-queue xrdp builds only when dynamic resizing is on.
+Turning the phone upright works the same way, and was measured: the client asks
+for the swapped size, x11vnc refuses, and the session stays in one piece --
+`Clearing completed resize (w: 952 x h: 1980)`, right after the refusal. With
+0.10.1 that turn is what stopped the picture.
 
-**Colour is 24-bit.** `docker/xrdp.ini` sets `max_bpp=24`, which keeps xrdp off
-its GFX pipeline (xrdp 0.10.1 offers it only at 32 bits) and so away from the
-EGFX code that several of its open advisories are in. What it costs is
-bandwidth: without GFX there is no RemoteFX or H.264, only compressed bitmaps,
-which a desktop that mostly stands still hardly notices; over a slow mobile
-link, this is the first place to look.
+**Colour is 32-bit, with GFX.** `docker/xrdp.ini` sets `max_bpp=32`, which is
+what turns on xrdp's GFX pipeline: RemoteFX, and H.264 for a client that asks
+for it, send less band for the same mostly-still desktop than compressed
+bitmaps do. The image stayed at 24 bits (GFX off) while it carried xrdp 0.10.1,
+whose EGFX code had a long list of advisories; 0.10.7 closes them, and both
+depths were measured with a client of another size before the switch: the
+picture arrives and keeps arriving at 32. A client that cannot do GFX gets the
+same bitmaps as before, and xrdp says so in the log (`Client requested gfx
+protocol but the server configuration is limited to 24 bpp` is what 24 bits
+logged instead).
 
 `RDP_ENABLED=0` turns the second way in off: no xrdp, nothing listening on 3389,
 noVNC as before. Without a VNC password (`VNC_ALLOW_NO_PASSWORD=1`) it does not
@@ -187,8 +211,8 @@ accounts to anyone who reaches the port.
 `RDP_PORT` (3389) is the port inside the container; publish the same one
 outside. What crosses is TLS 1.2 or newer (a client that asks for RDP's old
 security without TLS is turned away), and of the RDP channels only the
-clipboard and the dynamic channel xrdp uses for the display itself (resizing;
-xrdp 0.10.1's VNC module crashes without it): `docker/xrdp.ini`
+clipboard and the dynamic channel xrdp uses for the display itself (resizing,
+and GFX): `docker/xrdp.ini`
 refuses disks, printers, sound, smart cards and the rest. The daemon's own log is
 `/tmp/xrdp.log` in the container (`docker exec free-game-claimer cat
 /tmp/xrdp.log`), never `/data`. Like 6080, **publish 3389 on your LAN or VPN
@@ -201,16 +225,20 @@ restarts over and over, with the notifier down too. A wrong `RDP_PORT`,
 `VNC_PORT`, `RDP_CERT_DIR` or `RDP_LOG` is your own setting, so it stops the
 start with the reason, as a wrong `VNC_PASSWORD` does.
 
-**xrdp's version.** The image takes xrdp from Debian trixie: 0.10.1 with
-Debian's security patches. xrdp 0.10.7 (December 2026) fixed a long list of
-advisories that trixie had not shipped yet when this was written. In this
-configuration -- the VNC module pointed at the container's own x11vnc, no
+**xrdp's version.** The image takes xrdp from Debian **trixie-backports** and
+the rest of its packages from trixie: 0.10.7 (`0.10.7-1~bpo13+1`, December
+2026), installed with `apt-get install xrdp/trixie-backports` and printed at
+build time by `dpkg-query -W xrdp`. 0.10.7 is what makes a client of another
+size work: its VNC module confirms a refused resize to xrdp's state machine
+instead of leaving it waiting (see above). It also closes the advisories the
+Debian changelog names for `0.10.7-1` -- 41 CVEs, among them CVE-2026-54667,
+CVE-2026-79922 and CVE-2026-81169 -- which trixie's 0.10.1 does not carry. In
+this configuration -- the VNC module pointed at the container's own x11vnc, no
 sesman, no chansrv, no `vnc-any`, no NeutrinoRDP proxy, a process per
-connection -- the ones reachable before the password crash the attacker's own
-connection or read a few bytes past a message; the critical ones are in the parts
-this image does not use, and with GFX off (above) its EGFX ones are out of reach
-too. Rebuild the image when Debian ships the update (the
-Dockerfile's `apt-get` takes it), and keep the port on your LAN or VPN.
+connection -- several of them were out of reach anyway, but the ones in the
+VNC module and the channel handling were not. A rebuild takes whatever
+trixie-backports carries by then (the Dockerfile's `apt-get`), so
+`docker build` again after a security update; keep the port on your LAN or VPN.
 
 ## Notifications (optional)
 
@@ -482,7 +510,7 @@ this image does not do it.
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself. In this image a tap on the extension's notice at the top of the page hides it |
 | The RDP client warns about the certificate | Expected on the first connection: hold its SHA-256 against the `RDP on …` line (`docker logs free-game-claimer \| grep 'RDP on'`). The same one every restart |
-| The RDP picture is black, or stops after the first frame while taps still work | The client asked for a size other than the desktop's and then asked again, and xrdp 0.10.1 never finishes that second resize. Set `WIDTH`/`HEIGHT` to the size in `docker exec free-game-claimer grep 'Layout from ClientLayout' /tmp/xrdp.log`, or the client's resolution to the desktop's; keep a phone in landscape (see [Remote desktop](#remote-desktop-rdp)) |
+| The RDP picture is black, or stops after the first frame while taps still work | Only with xrdp 0.10.1, which this image no longer carries: the client asked for a size other than the desktop's and xrdp never finished that second resize. On 0.10.7 the picture carries on and the desktop is drawn scaled, with borders. If it does not, the client is not this image's problem: `docker exec free-game-claimer grep -E 'Layout from|resize|Clearing' /tmp/xrdp.log` shows each request and whether xrdp answered it |
 | Nothing is on 3389 | `RDP_ENABLED=0`, or no `VNC_PASSWORD` to give it, or xrdp could not come up (`RDP off: …`), or the port is not published: the log says which (see [Remote desktop](#remote-desktop-rdp)) |
 | `started` has no `(code build N)` and `BUILD MISMATCH` says the popup was never opened | A profile whose background predates this image: `docker exec free-game-claimer fgc-open-popup`, once (see [Updating](#updating)) |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
@@ -516,8 +544,9 @@ this image does not do it.
 - About 300 MB of RAM with the popup and a welcome page open, more with a store
   page loaded; `mem_limit: 1500m` and `shm_size: 1gb` in `compose.example.yml`
   leave room for that. The image itself is 1.6 GB (xrdp and its VNC module add
-  6.5 MB of it), and RDP costs 7 MB of memory while nobody is connected, 26 MB
-  more while a client is.
+  about 6.5 MB of it), and RDP costs 9 MB of memory while nobody is connected,
+  and 31 MB in all with a client connected (measured with xrdp 0.10.7: the
+  daemon at 9.1 MB, the process serving the client at 31.1 MB).
 - Built and tested on `linux/amd64`, and built and run on a Raspberry Pi 4 (`linux/arm64`,
   Debian trixie; the build takes about 7 minutes and the image is about 1.65 GB).
   The arm64 image comes from the same base images and packages:
