@@ -464,7 +464,9 @@ this image does not do it.
 - One browser, one profile: run one container per account.
 - About 300 MB of RAM with the popup and a welcome page open, more with a store
   page loaded; `mem_limit: 1500m` and `shm_size: 1gb` in `compose.example.yml`
-  leave room for that. The image itself is 1.6 GB.
+  leave room for that. The image itself is 1.6 GB (xrdp and its VNC module add
+  6.5 MB of it), and RDP costs 7 MB of memory while nobody is connected, 26 MB
+  more while a client is.
 - Built and tested on `linux/amd64`, and built and run on a Raspberry Pi 4 (`linux/arm64`,
   Debian trixie; the build takes about 7 minutes and the image is about 1.65 GB).
   The arm64 image comes from the same base images and packages:
