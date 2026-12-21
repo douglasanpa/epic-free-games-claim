@@ -150,6 +150,16 @@ prohibited`. Over noVNC, by contrast, a pinch (or Ctrl+wheel on a computer) *is*
 the remote Chromium's zoom: it is remembered for that site, and Ctrl+0 in a tab
 of that site puts it back to 100%.
 
+**Colour is 24-bit, on purpose.** `docker/xrdp.ini` sets `max_bpp=24`, which
+keeps xrdp off its GFX pipeline (xrdp 0.10.1 offers it only at 32 bits). With
+GFX, a client that asks for its own screen size and then resizes on its own --
+the Windows App on a phone does both -- gets a window that stays black: x11vnc
+refuses the size, xrdp moves the client to 1366x768, the client asks again, and
+that second move never ends. Without GFX the move happens once and the picture
+flows. Turning dynamic resizing off instead (`enable_dynamic_resizing=false`)
+is no way out: xrdp 0.10.1's VNC module crashes on it. Keep `max_bpp=24` until a
+newer xrdp has been tried with a phone.
+
 `RDP_ENABLED=0` turns the second way in off: no xrdp, nothing listening on 3389,
 noVNC as before. Without a VNC password (`VNC_ALLOW_NO_PASSWORD=1`) it does not
 start either, and the log says why: RDP without a password would hand the store
@@ -158,8 +168,8 @@ accounts to anyone who reaches the port.
 `RDP_PORT` (3389) is the port inside the container; publish the same one
 outside. What crosses is TLS 1.2 or newer (a client that asks for RDP's old
 security without TLS is turned away), and of the RDP channels only the
-clipboard and the dynamic channel xrdp uses for the display itself (resizing and
-graphics; xrdp 0.10.1's VNC module crashes without it): `docker/xrdp.ini`
+clipboard and the dynamic channel xrdp uses for the display itself (resizing;
+xrdp 0.10.1's VNC module crashes without it): `docker/xrdp.ini`
 refuses disks, printers, sound, smart cards and the rest. The daemon's own log is
 `/tmp/xrdp.log` in the container (`docker exec free-game-claimer cat
 /tmp/xrdp.log`), never `/data`. Like 6080, **publish 3389 on your LAN or VPN
@@ -179,7 +189,8 @@ configuration -- the VNC module pointed at the container's own x11vnc, no
 sesman, no chansrv, no `vnc-any`, no NeutrinoRDP proxy, a process per
 connection -- the ones reachable before the password crash the attacker's own
 connection or read a few bytes past a message; the critical ones are in the parts
-this image does not use. Rebuild the image when Debian ships the update (the
+this image does not use, and with GFX off (above) its EGFX ones are out of reach
+too. Rebuild the image when Debian ships the update (the
 Dockerfile's `apt-get` takes it), and keep the port on your LAN or VPN.
 
 ## Notifications (optional)
@@ -452,6 +463,7 @@ this image does not do it.
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself. In this image a tap on the extension's notice at the top of the page hides it |
 | The RDP client warns about the certificate | Expected on the first connection: hold its SHA-256 against the `RDP on …` line (`docker logs free-game-claimer \| grep 'RDP on'`). The same one every restart |
+| The RDP window stays black (Windows App on a phone) | xrdp's GFX pipeline with a client that resizes on its own. The image keeps it off with `max_bpp=24`; check with `docker exec free-game-claimer grep max_bpp /opt/fgc/xrdp/xrdp.ini` (see [Remote desktop](#remote-desktop-rdp)) |
 | Nothing is on 3389 | `RDP_ENABLED=0`, or no `VNC_PASSWORD` to give it, or xrdp could not come up (`RDP off: …`), or the port is not published: the log says which (see [Remote desktop](#remote-desktop-rdp)) |
 | `started` has no `(code build N)` and `BUILD MISMATCH` says the popup was never opened | A profile whose background predates this image: `docker exec free-game-claimer fgc-open-popup`, once (see [Updating](#updating)) |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
