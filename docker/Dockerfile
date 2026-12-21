@@ -75,10 +75,22 @@ RUN apt-get update \
       tini \
       tzdata \
       x11vnc \
-      xrdp \
       xvfb \
  && sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen \
  && locale-gen \
+ && rm -rf /var/lib/apt/lists/*
+
+# xrdp, from trixie-backports, and nothing else from there: 0.10.7 is what keeps
+# an RDP client of another size from freezing after its second resize request
+# (the VNC module now confirms the resize to xrdp's state machine even when the
+# server refuses it -- docker/README.md, "Remote desktop (RDP)"). A rebuild
+# picks up whatever the archive carries by then; the line below puts the version
+# this image actually got in the build log.
+RUN echo 'deb http://deb.debian.org/debian trixie-backports main' \
+      > /etc/apt/sources.list.d/trixie-backports.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends xrdp/trixie-backports \
+ && dpkg-query -W xrdp \
  && rm -rf /var/lib/apt/lists/*
 
 # The owner's desktop account, never root.
