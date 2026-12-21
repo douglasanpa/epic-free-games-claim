@@ -29,6 +29,11 @@ services:
     ports:
       # noVNC. Publish it on your LAN or VPN only, never on the internet.
       - "6080:6080"
+      # Remote desktop (RDP): the same desktop, for a native client that zooms
+      # and drags it on the phone itself. TLS, and the password is
+      # VNC_PASSWORD. Like 6080, publish it on your LAN or VPN only, never on
+      # the internet (docker/README.md).
+      - "3389:3389"
     volumes:
       # The browser profile: what keeps the store sessions across restarts.
       - ./data:/data

@@ -10,6 +10,7 @@ sign in to the stores, pass a captcha, and switch stores on in the popup.
 docker/            this document, the image, the entrypoint and the notifier
 /data              the browser profile: store sessions, settings, claimed games
 http://host:6080   noVNC, the way in
+host:3389          the same desktop over RDP, for a native client (see below)
 ```
 
 ## Start it
@@ -21,6 +22,7 @@ mkdir -p data && sudo chown -R 1000:1000 data && sudo chmod 700 data   # the con
 docker build -f docker/Dockerfile -t free-game-claimer .
 docker run -d --name free-game-claimer \
   -p 6080:6080 \
+  -p 3389:3389 \
   -e VNC_PASSWORD='choose-one' \
   -e TZ='America/Sao_Paulo' \
   --shm-size 1g --memory 1500m \
@@ -92,6 +94,70 @@ after Ns (code 0): most likely its last window was closed` — and the entrypoin
 starts it again 5 s later, with both tabs back. A claim run that was going does
 **not** resume: it continues at the next scheduled time, or at once with **Claim
 now** in the popup. The next run is not blocked by the interrupted one.
+
+## Remote desktop (RDP)
+
+noVNC is a page in a browser, and a phone's browser zooms the *page*, not the
+desktop: a pinch there reaches the remote Chromium as Ctrl+wheel, which zooms the
+store's page and keeps that zoom per site (that is what pushed a captcha below
+the extension's notice). A native remote desktop client zooms and pans on the
+phone itself instead.
+
+So the container has a second way in to the **same** desktop: the `xrdp` daemon,
+with its VNC module pointing at the `x11vnc` that noVNC already uses. It
+translates RDP to that VNC connection and starts nothing of its own: the same
+Xvfb, the same Chromium, the same profile, the same signed-in stores.
+
+| Where | With | Address |
+|---|---|---|
+| Windows | `mstsc` (Remote Desktop Connection) | `host:3389` |
+| Android | Windows App (Microsoft Remote Desktop), "Add PC" | `host`, port `3389` |
+| iOS / iPadOS | Windows App, "Add PC" | `host`, port `3389` |
+
+The user name is not checked: any of them. The password is `VNC_PASSWORD`, the
+same one noVNC takes (and the VNC protocol's limit applies, so only the first 8
+characters count). A wrong one leaves the client on xrdp's own login window,
+which asks for it again.
+
+The first connection shows the client's certificate warning, because the
+certificate is one the container makes for itself on its first start and keeps
+in `/data/xrdp` (mode 600, owned by the container's user). Hold its SHA-256
+against the line the container prints on every start, which is the way to check
+it:
+
+```
+[..] RDP on 0.0.0.0:3389 (xrdp -> VNC 127.0.0.1:5900), certificate SHA-256 4A:1F:…
+```
+
+```bash
+docker logs free-game-claimer | grep 'RDP on'
+```
+
+Accept it once: it is the same certificate after every restart, and only a
+replaced `/data` makes a new one, with a different fingerprint.
+
+**The desktop does not change size.** It stays 1366x768 (`WIDTH` and `HEIGHT`)
+whatever window the client opens, because the store pages and their content
+scripts are sized for it. xrdp hands the client that size and the RDP session
+follows it, so the client shows the whole 1366x768 desktop; a phone client zooms
+and drags that view on the phone, and a pinch never reaches the store's page.
+x11vnc is what keeps the display itself fixed: its log answers any resize
+request with `Sending rfbEncodingExtDesktopSize for size (1366x768) resize
+prohibited`. Over noVNC, by contrast, a pinch (or Ctrl+wheel on a computer) *is*
+the remote Chromium's zoom: it is remembered for that site, and Ctrl+0 in a tab
+of that site puts it back to 100%.
+
+`RDP_ENABLED=0` turns the second way in off: no xrdp, nothing listening on 3389,
+noVNC as before. Without a VNC password (`VNC_ALLOW_NO_PASSWORD=1`) it does not
+start either, and the log says why: RDP without a password would hand the store
+accounts to anyone who reaches the port.
+
+`RDP_PORT` (3389) is the port inside the container; publish the same one
+outside. What crosses is TLS 1.2 or newer, and of the RDP channels only the
+clipboard: `docker/xrdp.ini` refuses disks, printers, sound, smart cards and the
+rest. The daemon's own log is `/tmp/xrdp.log` in the container
+(`docker exec free-game-claimer cat /tmp/xrdp.log`), never `/data`. Like 6080,
+**publish 3389 on your LAN or VPN only, never on the internet**.
 
 ## Notifications (optional)
 
@@ -362,14 +428,17 @@ this image does not do it.
 | `code 0 after …: most likely its last window was closed` and the run stopped halfway | The tab that holds the window was closed. Leave it open: the run in progress ends with the browser and continues at the next scheduled time or with **Claim now** |
 | The container is unhealthy | The healthcheck wants noVNC to answer and Chromium to be alive: `docker logs`, then the log above |
 | A tab sits on a captcha | Solve it over noVNC; the claim continues by itself |
+| The RDP client warns about the certificate | Expected on the first connection: hold its SHA-256 against the `RDP on …` line (`docker logs free-game-claimer \| grep 'RDP on'`). The same one every restart |
+| Nothing is on 3389 | `RDP_ENABLED=0`, or no `VNC_PASSWORD` to give it, or the port is not published: the log says which (see [Remote desktop](#remote-desktop-rdp)) |
 | `started` has no `(code build N)` and `BUILD MISMATCH` says the popup was never opened | A profile whose background predates this image: `docker exec free-game-claimer fgc-open-popup`, once (see [Updating](#updating)) |
 | Nothing is claimed | The popup shows each store's switch, sign-in state and last error. Check the schedule and that the store is on |
 
 ## Limitations
 
-- **Publish port 6080 on your LAN or VPN only.** noVNC speaks plain HTTP here; put
-  it behind a reverse proxy with TLS, or reach it through an SSH tunnel, before
-  it is anywhere else. Never on the internet.
+- **Publish ports 6080 and 3389 on your LAN or VPN only.** noVNC speaks plain
+  HTTP here; put it behind a reverse proxy with TLS, or reach it through an SSH
+  tunnel, before it is anywhere else. RDP carries its own TLS, but it is the same
+  desktop and the same password: never on the internet.
 - **The VNC password is 8 characters at most** (the VNC protocol's limit); the
   rest is ignored.
 - Chromium runs with `--no-sandbox` in a default container. What stops its

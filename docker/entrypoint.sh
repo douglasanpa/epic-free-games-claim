@@ -34,6 +34,21 @@ BUILD_FILE="${FGC_BUILD_FILE:-/opt/fgc/build}"
 NOVNC_DIR="${NOVNC_DIR:-/opt/fgc/novnc}"
 NOVNC_PORT="${NOVNC_PORT:-6080}"
 VNC_PORT="${VNC_PORT:-5900}"
+# The second way in to the same desktop (docker/README.md): xrdp speaking RDP
+# to a native client -- the Windows App on a phone, which zooms and pans the
+# desktop on the phone itself -- and libvnc.so speaking VNC to the x11vnc above.
+# RDP_ENABLED=0 leaves only noVNC.
+RDP_ENABLED="${RDP_ENABLED:-1}"
+RDP_PORT="${RDP_PORT:-3389}"
+# The certificate and its key live in the profile's volume, so the client is
+# asked to accept one certificate and sees the same one after every restart.
+RDP_CERT_DIR="${RDP_CERT_DIR:-$DATA_DIR/xrdp}"
+# The daemon's own files, on the image's side: the template of docker/xrdp.ini
+# filled in on every start, and the config xrdp reads from there (--config).
+# /opt/fgc belongs to fgc; /etc does not, and the container never has root.
+RDP_DIR="${RDP_DIR:-/opt/fgc/xrdp}"
+RDP_TEMPLATE="${RDP_TEMPLATE:-/opt/fgc/xrdp.ini.template}"
+RDP_LOG="${RDP_LOG:-/tmp/xrdp.log}"
 NOTIFY_PORT="${NOTIFY_PORT:-8765}"
 CHROMIUM_BIN="${CHROMIUM_BIN:-chromium}"
 # A browser that dies sooner than this is reported as a failure (a sandbox or
@@ -61,6 +76,10 @@ OPENBOX_PID=""
 X11VNC_PID=""
 WEBSOCKIFY_PID=""
 NOTIFIER_PID=""
+RDP_PID=""
+# 1 once start_vnc has a password in /tmp/x11vnc.pass: RDP uses the same one,
+# and start_rdp refuses to run without it.
+VNC_HAS_PASSWORD=0
 # The pid wait_for_exit saw go; WATCHED_PIDS is the helpers it watches.
 WENT_PID=""
 WATCHED_PIDS=()
@@ -190,7 +209,7 @@ shutdown() {
   STOPPING=1
   log "stopping"
   close_chromium
-  for pid in "$NOTIFIER_PID" "$WEBSOCKIFY_PID" "$X11VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
+  for pid in "$RDP_PID" "$NOTIFIER_PID" "$WEBSOCKIFY_PID" "$X11VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
   done
   log "stopped"
@@ -262,6 +281,7 @@ start_vnc() {
       die "could not store VNC_PASSWORD"
     fi
     auth=(-rfbauth /tmp/x11vnc.pass)
+    VNC_HAS_PASSWORD=1
     # Nothing started from here on has any use for the secret in its
     # environment (and the browser is started without it besides).
     unset VNC_PASSWORD
@@ -271,6 +291,61 @@ start_vnc() {
     -noxdamage -repeat "${auth[@]}" >/tmp/x11vnc.log 2>&1 &
   X11VNC_PID=$!
   log "x11vnc on 127.0.0.1:$VNC_PORT"
+}
+
+# The RDP way in to the same desktop (docker/README.md): xrdp with its VNC
+# module pointed at the x11vnc above. It translates RDP to that VNC connection
+# and starts nothing of its own, so the client reaches the same Xvfb, the same
+# Chromium and the same signed-in profile as noVNC does. What it buys is a
+# native client: on a phone, a pinch zooms and drags the desktop on the phone,
+# where noVNC's turns into the remote Chromium's own zoom and stays there.
+start_rdp() {
+  local fingerprint
+  if [ "$RDP_ENABLED" != "1" ]; then
+    log "RDP_ENABLED=0: no RDP entry to this desktop, noVNC only (docker/README.md)"
+    return 0
+  fi
+  # RDP has no password of its own: it hands the client's password to x11vnc.
+  # Without one it would be an unlocked door to the store accounts, which is
+  # worse than having no second way in.
+  if [ "$VNC_HAS_PASSWORD" != "1" ]; then
+    log "RDP off: it uses the VNC password, and this desktop has none (VNC_ALLOW_NO_PASSWORD=1 is set). RDP without a password would give the store accounts to anyone who reaches port $RDP_PORT, so only noVNC is offered (docker/README.md)"
+    return 0
+  fi
+  mkdir -p "$RDP_DIR" "$RDP_CERT_DIR" || die "cannot write the RDP files in $RDP_DIR and $RDP_CERT_DIR"
+  chmod 700 "$RDP_CERT_DIR" 2>/dev/null
+  if [ ! -s "$RDP_CERT_DIR/cert.pem" ] || [ ! -s "$RDP_CERT_DIR/key.pem" ]; then
+    # Once, and kept in /data: the client asks its owner to accept this
+    # certificate on the first connection only, not at every restart.
+    log "generating the RDP certificate in $RDP_CERT_DIR (TLS, kept across restarts)"
+    if ! openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+      -keyout "$RDP_CERT_DIR/key.pem" -out "$RDP_CERT_DIR/cert.pem" \
+      -subj "/CN=free-game-claimer" >/tmp/xrdp-cert.log 2>&1; then
+      die "could not generate the RDP certificate (see /tmp/xrdp-cert.log)"
+    fi
+    chmod 600 "$RDP_CERT_DIR/key.pem"
+  fi
+  # Every start, so the owner can hold it against the warning the client shows
+  # the first time.
+  fingerprint=$(openssl x509 -in "$RDP_CERT_DIR/cert.pem" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//')
+  sed -e "s|__RDP_PORT__|$RDP_PORT|g" \
+    -e "s|__VNC_PORT__|$VNC_PORT|g" \
+    -e "s|__CERT_DIR__|$RDP_CERT_DIR|g" \
+    -e "s|__RDP_LOG__|$RDP_LOG|g" \
+    "$RDP_TEMPLATE" >"$RDP_DIR/xrdp.ini" || die "cannot write $RDP_DIR/xrdp.ini"
+  : >"$RDP_LOG"
+  # -n/--nodaemon: this pid is the daemon itself, which is what wait_for_exit
+  # watches and what shutdown kills. Each connection forks from it. -c is the
+  # config the image's template was just written to; xrdp would otherwise read
+  # /etc/xrdp/xrdp.ini, which fgc cannot write.
+  xrdp --nodaemon -c "$RDP_DIR/xrdp.ini" >/dev/null 2>&1 &
+  RDP_PID=$!
+  for _ in $(seq 1 50); do
+    kill -0 "$RDP_PID" 2>/dev/null || die "xrdp exited at start (see $RDP_LOG)"
+    grep -q 'listening to port' "$RDP_LOG" 2>/dev/null && break
+    sleep 0.2
+  done
+  log "RDP on 0.0.0.0:$RDP_PORT (xrdp -> VNC 127.0.0.1:$VNC_PORT), certificate SHA-256 $fingerprint"
 }
 
 start_novnc() {
@@ -377,6 +452,7 @@ helper_name() {
     "$X11VNC_PID") printf 'x11vnc' ;;
     "$WEBSOCKIFY_PID") printf 'websockify' ;;
     "$NOTIFIER_PID") printf 'the notifier' ;;
+    "$RDP_PID") printf 'xrdp' ;;
     *) printf 'a helper' ;;
   esac
 }
@@ -410,11 +486,15 @@ log_extension_version
 start_display
 start_window_manager
 start_vnc
+start_rdp
 start_novnc
 start_notifier
 
 # Everything the browser needs beside it, watched from here on (wait_for_exit).
 WATCHED_PIDS=("$XVFB_PID" "$X11VNC_PID" "$WEBSOCKIFY_PID" "$NOTIFIER_PID")
+# xrdp is watched only when it started: with RDP_ENABLED=0, or with no VNC
+# password to give it, there is no pid and an empty one would break `wait -n`.
+[ -n "$RDP_PID" ] && WATCHED_PIDS+=("$RDP_PID")
 
 mkdir -p "$PROFILE_DIR" || die "cannot use $DATA_DIR"
 clear_stale_locks

@@ -67,12 +67,14 @@ RUN apt-get update \
       locales \
       novnc \
       openbox \
+      openssl \
       procps \
       python3 \
       python3-websockify \
       tini \
       tzdata \
       x11vnc \
+      xrdp \
       xvfb \
  && sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen \
  && locale-gen \
@@ -80,7 +82,7 @@ RUN apt-get update \
 
 # The owner's desktop account, never root.
 RUN useradd --uid 1000 --create-home --shell /bin/bash fgc \
- && mkdir -p /tmp/.X11-unix /data/profile /opt/fgc \
+ && mkdir -p /tmp/.X11-unix /data/profile /opt/fgc /opt/fgc/xrdp \
  && chmod 1777 /tmp/.X11-unix \
  && cp -a /usr/share/novnc /opt/fgc/novnc \
  && chown -R fgc:fgc /data /opt/fgc
@@ -92,6 +94,11 @@ COPY --from=build /src/wxt-dev-wxt/dist/chrome-mv3 /opt/fgc/extension
 COPY --from=build /src/build-id /opt/fgc/build
 COPY docker/entrypoint.sh /usr/local/bin/fgc-entrypoint.sh
 COPY docker/notifier.py /opt/fgc/notifier.py
+# The xrdp configuration, as a template: the entrypoint fills in the RDP and
+# VNC ports and the certificate's directory on every start, writing the result
+# to /opt/fgc/xrdp/xrdp.ini, which is what xrdp is given (-c). It cannot read
+# /etc/xrdp's own copy: the container runs as fgc, without root.
+COPY docker/xrdp.ini /opt/fgc/xrdp.ini.template
 # The one step a profile from before this image needs: it opens the popup in the
 # browser that is already running, and the popup is what notices the older
 # background and asks for the reload this image's code comes in with
@@ -100,7 +107,8 @@ COPY docker/fgc-open-popup.sh /usr/local/bin/fgc-open-popup
 RUN chmod 0755 /usr/local/bin/fgc-entrypoint.sh /opt/fgc/notifier.py /usr/local/bin/fgc-open-popup
 
 VOLUME ["/data"]
-EXPOSE 6080
+# noVNC, and the same desktop over RDP (xrdp -> the x11vnc behind 6080).
+EXPOSE 6080 3389
 
 USER fgc
 WORKDIR /home/fgc

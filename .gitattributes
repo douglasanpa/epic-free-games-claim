@@ -9,3 +9,7 @@
 # own line handling is the only reason the notifier still runs.
 docker/Dockerfile text eol=lf
 *.py text eol=lf
+
+# The container reads this one as its xrdp configuration: a stray CR would be
+# part of every value (the port, the certificate's path), so it stays LF too.
+docker/xrdp.ini text eol=lf
