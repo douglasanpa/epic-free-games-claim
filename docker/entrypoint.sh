@@ -293,6 +293,41 @@ start_vnc() {
   log "x11vnc on 127.0.0.1:$VNC_PORT"
 }
 
+# True when $1 (a certificate) and $2 (its key) are a pair xrdp can use: both
+# parse, and the key is the one the certificate was made for. Non-empty is not
+# enough: openssl exits 0 on a full disk and leaves a cut-off file, a power cut
+# does the same to a file just written, and xrdp only reads the pair when the
+# first client connects -- long after "RDP on" was logged -- and then every
+# handshake fails with nothing in this log to say why.
+rdp_cert_ok() {
+  local cert_pub key_pub
+  [ -s "$1" ] && [ -s "$2" ] || return 1
+  cert_pub=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) || return 1
+  key_pub=$(openssl pkey -in "$2" -pubout 2>/dev/null) || return 1
+  [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ]
+}
+
+# The template is filled in with sed s|a|b|: in the replacement, | ends it, & is
+# the match, \ starts an escape and a line break adds a line of its own, so a
+# path with one of them either breaks the file (a certificate path that reads
+# /data/a__CERT_DIR__b) or writes configuration of its own.
+rdp_template_value() {
+  case "$2" in
+    *'|'*|*'&'*|*'\'*|*$'\n'*|*$'\r'*)
+      die "$1 has a character the xrdp.ini template cannot hold (| & \\ or a line break): $2"
+      ;;
+  esac
+}
+
+# A port is digits from 1 to 65535: anything else would still reach xrdp, which
+# starts, listens on nothing and logs nothing about it.
+rdp_port() {
+  case "$2" in
+    ''|*[!0-9]*) die "$1 must be a port number, not '$2'" ;;
+  esac
+  { [ "$2" -ge 1 ] && [ "$2" -le 65535 ]; } 2>/dev/null || die "$1 must be a port from 1 to 65535, not '$2'"
+}
+
 # The RDP way in to the same desktop (docker/README.md): xrdp with its VNC
 # module pointed at the x11vnc above. It translates RDP to that VNC connection
 # and starts nothing of its own, so the client reaches the same Xvfb, the same
@@ -300,9 +335,9 @@ start_vnc() {
 # native client: on a phone, a pinch zooms and drags the desktop on the phone,
 # where noVNC's turns into the remote Chromium's own zoom and stays there.
 start_rdp() {
-  local fingerprint
+  local fingerprint cert key listening=0
   if [ "$RDP_ENABLED" != "1" ]; then
-    log "RDP_ENABLED=0: no RDP entry to this desktop, noVNC only (docker/README.md)"
+    log "RDP_ENABLED=$RDP_ENABLED: no RDP entry to this desktop, noVNC only (docker/README.md)"
     return 0
   fi
   # RDP has no password of its own: it hands the client's password to x11vnc.
@@ -312,22 +347,39 @@ start_rdp() {
     log "RDP off: it uses the VNC password, and this desktop has none (VNC_ALLOW_NO_PASSWORD=1 is set). RDP without a password would give the store accounts to anyone who reaches port $RDP_PORT, so only noVNC is offered (docker/README.md)"
     return 0
   fi
+  rdp_port RDP_PORT "$RDP_PORT"
+  rdp_port VNC_PORT "$VNC_PORT"
+  rdp_template_value RDP_CERT_DIR "$RDP_CERT_DIR"
+  rdp_template_value RDP_LOG "$RDP_LOG"
   mkdir -p "$RDP_DIR" "$RDP_CERT_DIR" || die "cannot write the RDP files in $RDP_DIR and $RDP_CERT_DIR"
   chmod 700 "$RDP_CERT_DIR" 2>/dev/null
-  if [ ! -s "$RDP_CERT_DIR/cert.pem" ] || [ ! -s "$RDP_CERT_DIR/key.pem" ]; then
+  cert="$RDP_CERT_DIR/cert.pem"
+  key="$RDP_CERT_DIR/key.pem"
+  if ! rdp_cert_ok "$cert" "$key"; then
     # Once, and kept in /data: the client asks its owner to accept this
     # certificate on the first connection only, not at every restart.
-    log "generating the RDP certificate in $RDP_CERT_DIR (TLS, kept across restarts)"
-    if ! openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
-      -keyout "$RDP_CERT_DIR/key.pem" -out "$RDP_CERT_DIR/cert.pem" \
-      -subj "/CN=free-game-claimer" >/tmp/xrdp-cert.log 2>&1; then
-      die "could not generate the RDP certificate (see /tmp/xrdp-cert.log)"
+    if [ -e "$cert" ] || [ -e "$key" ]; then
+      log "the RDP certificate in $RDP_CERT_DIR is empty, cut short or does not match its key; making a new one, which the client asks to accept again"
+    else
+      log "generating the RDP certificate in $RDP_CERT_DIR (TLS, kept across restarts)"
     fi
-    chmod 600 "$RDP_CERT_DIR/key.pem"
+    # Into files of their own, and renamed only once the pair checks out: a
+    # failure half way (a full disk) must not leave a cut-off file that the
+    # next start would take for a certificate.
+    rm -f "$cert.new" "$key.new"
+    if ! openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+      -keyout "$key.new" -out "$cert.new" \
+      -subj "/CN=free-game-claimer" >/tmp/xrdp-cert.log 2>&1 \
+      || ! rdp_cert_ok "$cert.new" "$key.new"; then
+      rm -f "$cert.new" "$key.new"
+      die "could not generate the RDP certificate in $RDP_CERT_DIR (see /tmp/xrdp-cert.log; is the disk full?)"
+    fi
+    chmod 600 "$key.new" "$cert.new"
+    mv -f "$key.new" "$key" && mv -f "$cert.new" "$cert" || die "cannot write the RDP certificate in $RDP_CERT_DIR"
   fi
   # Every start, so the owner can hold it against the warning the client shows
   # the first time.
-  fingerprint=$(openssl x509 -in "$RDP_CERT_DIR/cert.pem" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//')
+  fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//')
   sed -e "s|__RDP_PORT__|$RDP_PORT|g" \
     -e "s|__VNC_PORT__|$VNC_PORT|g" \
     -e "s|__CERT_DIR__|$RDP_CERT_DIR|g" \
@@ -342,9 +394,14 @@ start_rdp() {
   RDP_PID=$!
   for _ in $(seq 1 50); do
     kill -0 "$RDP_PID" 2>/dev/null || die "xrdp exited at start (see $RDP_LOG)"
-    grep -q 'listening to port' "$RDP_LOG" 2>/dev/null && break
+    if grep -q 'listening to port' "$RDP_LOG" 2>/dev/null; then
+      listening=1
+      break
+    fi
     sleep 0.2
   done
+  # Alive is not listening: say so instead of announcing a port nobody can reach.
+  [ "$listening" = "1" ] || die "xrdp is running but did not start listening on port $RDP_PORT within 10 s (see $RDP_LOG)"
   log "RDP on 0.0.0.0:$RDP_PORT (xrdp -> VNC 127.0.0.1:$VNC_PORT), certificate SHA-256 $fingerprint"
 }
 
