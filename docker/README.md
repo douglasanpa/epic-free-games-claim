@@ -544,9 +544,10 @@ this image does not do it.
 - About 300 MB of RAM with the popup and a welcome page open, more with a store
   page loaded; `mem_limit: 1500m` and `shm_size: 1gb` in `compose.example.yml`
   leave room for that. The image itself is 1.6 GB (xrdp and its VNC module add
-  about 6.5 MB of it), and RDP costs 9 MB of memory while nobody is connected,
-  and 31 MB in all with a client connected (measured with xrdp 0.10.7: the
-  daemon at 9.1 MB, the process serving the client at 31.1 MB).
+  about 6.5 MB of it), and RDP costs about 9 MB of memory while nobody is
+  connected, and about 40 MB in all with a client connected (measured with xrdp
+  0.10.7: the daemon at 9.1 MB, the process serving the connection at 31.1 MB,
+  and the whole container at 402 MiB).
 - Built and tested on `linux/amd64`, and built and run on a Raspberry Pi 4 (`linux/arm64`,
   Debian trixie; the build takes about 7 minutes and the image is about 1.65 GB).
   The arm64 image comes from the same base images and packages:
