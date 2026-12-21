@@ -157,8 +157,10 @@ the Windows App on a phone does both -- gets a window that stays black: x11vnc
 refuses the size, xrdp moves the client to 1366x768, the client asks again, and
 that second move never ends. Without GFX the move happens once and the picture
 flows. Turning dynamic resizing off instead (`enable_dynamic_resizing=false`)
-is no way out: xrdp 0.10.1's VNC module crashes on it. Keep `max_bpp=24` until a
-newer xrdp has been tried with a phone.
+is no way out: xrdp 0.10.1 then drops the connection (SIGSEGV in the forked
+child) the first time the VNC module asks it to move the client, because that
+move needs a resize queue xrdp builds only when dynamic resizing is on. Keep
+`max_bpp=24` until a newer xrdp has been tried with a phone.
 
 `RDP_ENABLED=0` turns the second way in off: no xrdp, nothing listening on 3389,
 noVNC as before. Without a VNC password (`VNC_ALLOW_NO_PASSWORD=1`) it does not
