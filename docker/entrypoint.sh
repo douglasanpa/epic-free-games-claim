@@ -328,6 +328,31 @@ rdp_port() {
   { [ "$2" -ge 1 ] && [ "$2" -le 65535 ]; } 2>/dev/null || die "$1 must be a port from 1 to 65535, not '$2'"
 }
 
+# Whether something in this container listens on TCP port $1, read from the
+# kernel's own socket table (state 0A is LISTEN) rather than from the wording
+# of xrdp's log, which a new xrdp may change.
+listening_on() {
+  local hex
+  hex=$(printf ':%04X' "$1")
+  cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
+    awk -v port="$hex" '$4 == "0A" && substr($2, length($2) - 4) == port { found = 1 } END { exit !found }'
+}
+
+# An RDP entry that cannot come up is left out, and noVNC and the claims go on
+# without it. Exiting instead would restart the container, which would fail
+# the same way at every start and take the claims down for good -- with nobody
+# told, since the notifier goes down with it. A wrong RDP_* value is different:
+# it is the owner's own setting, and the checks above stop the start for it, as
+# a wrong VNC_PASSWORD does.
+rdp_off() {
+  log "RDP off: $* -- noVNC and the claims go on without it (docker/README.md)"
+  if [ -n "$RDP_PID" ]; then
+    kill "$RDP_PID" 2>/dev/null
+    wait "$RDP_PID" 2>/dev/null
+  fi
+  RDP_PID=""
+}
+
 # The RDP way in to the same desktop (docker/README.md): xrdp with its VNC
 # module pointed at the x11vnc above. It translates RDP to that VNC connection
 # and starts nothing of its own, so the client reaches the same Xvfb, the same
@@ -351,7 +376,7 @@ start_rdp() {
   rdp_port VNC_PORT "$VNC_PORT"
   rdp_template_value RDP_CERT_DIR "$RDP_CERT_DIR"
   rdp_template_value RDP_LOG "$RDP_LOG"
-  mkdir -p "$RDP_DIR" "$RDP_CERT_DIR" || die "cannot write the RDP files in $RDP_DIR and $RDP_CERT_DIR"
+  mkdir -p "$RDP_DIR" "$RDP_CERT_DIR" || { rdp_off "cannot write the RDP files in $RDP_DIR and $RDP_CERT_DIR"; return 0; }
   chmod 700 "$RDP_CERT_DIR" 2>/dev/null
   cert="$RDP_CERT_DIR/cert.pem"
   key="$RDP_CERT_DIR/key.pem"
@@ -372,10 +397,14 @@ start_rdp() {
       -subj "/CN=free-game-claimer" >/tmp/xrdp-cert.log 2>&1 \
       || ! rdp_cert_ok "$cert.new" "$key.new"; then
       rm -f "$cert.new" "$key.new"
-      die "could not generate the RDP certificate in $RDP_CERT_DIR (see /tmp/xrdp-cert.log; is the disk full?)"
+      rdp_off "could not generate the RDP certificate in $RDP_CERT_DIR (see /tmp/xrdp-cert.log; is the disk full?)"
+      return 0
     fi
     chmod 600 "$key.new" "$cert.new"
-    mv -f "$key.new" "$key" && mv -f "$cert.new" "$cert" || die "cannot write the RDP certificate in $RDP_CERT_DIR"
+    if ! { mv -f "$key.new" "$key" && mv -f "$cert.new" "$cert"; }; then
+      rdp_off "cannot write the RDP certificate in $RDP_CERT_DIR"
+      return 0
+    fi
   fi
   # Every start, so the owner can hold it against the warning the client shows
   # the first time.
@@ -384,7 +413,7 @@ start_rdp() {
     -e "s|__VNC_PORT__|$VNC_PORT|g" \
     -e "s|__CERT_DIR__|$RDP_CERT_DIR|g" \
     -e "s|__RDP_LOG__|$RDP_LOG|g" \
-    "$RDP_TEMPLATE" >"$RDP_DIR/xrdp.ini" || die "cannot write $RDP_DIR/xrdp.ini"
+    "$RDP_TEMPLATE" >"$RDP_DIR/xrdp.ini" || { rdp_off "cannot write $RDP_DIR/xrdp.ini from $RDP_TEMPLATE"; return 0; }
   : >"$RDP_LOG"
   # -n/--nodaemon: this pid is the daemon itself, which is what wait_for_exit
   # watches and what shutdown kills. Each connection forks from it. -c is the
@@ -393,15 +422,21 @@ start_rdp() {
   xrdp --nodaemon -c "$RDP_DIR/xrdp.ini" >/dev/null 2>&1 &
   RDP_PID=$!
   for _ in $(seq 1 50); do
-    kill -0 "$RDP_PID" 2>/dev/null || die "xrdp exited at start (see $RDP_LOG)"
-    if grep -q 'listening to port' "$RDP_LOG" 2>/dev/null; then
+    if ! kill -0 "$RDP_PID" 2>/dev/null; then
+      rdp_off "xrdp exited at start (see $RDP_LOG)"
+      return 0
+    fi
+    if listening_on "$RDP_PORT"; then
       listening=1
       break
     fi
     sleep 0.2
   done
   # Alive is not listening: say so instead of announcing a port nobody can reach.
-  [ "$listening" = "1" ] || die "xrdp is running but did not start listening on port $RDP_PORT within 10 s (see $RDP_LOG)"
+  if [ "$listening" != "1" ]; then
+    rdp_off "xrdp is running but did not start listening on port $RDP_PORT within 10 s (see $RDP_LOG)"
+    return 0
+  fi
   log "RDP on 0.0.0.0:$RDP_PORT (xrdp -> VNC 127.0.0.1:$VNC_PORT), certificate SHA-256 $fingerprint"
 }
 
