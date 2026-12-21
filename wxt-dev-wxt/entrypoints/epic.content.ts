@@ -31,7 +31,6 @@ import {
     withoutPrice,
 } from "@/entrypoints/utils/epicCheckoutTrace.ts";
 import {describeError} from "@/entrypoints/utils/diagnosticText.ts";
-import {isDockerBuild} from "@/entrypoints/utils/dockerNotify.ts";
 import {
     EpicPurchaseEnd,
     finishEpicClaim,
@@ -196,8 +195,14 @@ export default defineContentScript({
             }
             if (page.kind === 'owned') {
                 console.log('[claimer] Already in library');
-                // Recorded, but not announced as a claim: it was not one.
-                await markClaimed(true);
+                // Recorded, but not announced as a claim: it was not one. The
+                // mark is read back by markClaimed below, and only the Docker
+                // build writes it (see dockerNotify.ts). Spelled out rather than
+                // named: a constant here would be a same-module one, which the
+                // store build's minifier keeps, and its bundle would differ
+                // from the one the stores ship (docker/README.md has its SHA-256).
+                if (import.meta.env.WXT_DOCKER === "1") sessionStore?.setItem('fgcClaimAlreadyOwned', '1');
+                await markClaimed();
                 await reportHealth(undefined, undefined, withReloadNote('') || undefined);
                 await closeCurrentTab();
                 return;
@@ -472,16 +477,20 @@ export default defineContentScript({
 
         // The background records the game from this tab's address. A lost message only costs a retry,
         // whose tab then finds the game "In Library".
-        async function markClaimed(alreadyOwned = false) {
+        async function markClaimed() {
             try {
-                const message = { target: 'background', action: 'epicClaimed' };
                 // A game that was in the library already is recorded the same
                 // way, but nothing was claimed now, so the Docker build's
                 // notifier must not announce it (see background.ts). Only that
-                // build adds the field: a store build sends the same message it
-                // always did.
-                const owned = alreadyOwned && isDockerBuild;
-                await browser.runtime.sendMessage(owned ? { ...message, data: { owned: true } } : message);
+                // build adds the field. The switch is spelled out in the test
+                // itself, and each branch carries its own message: the store
+                // build's minifier folds a condition written here, and keeps one
+                // read from a constant or a variable, which is what would show
+                // in the bundle the stores ship (docker/README.md has its SHA-256).
+                await browser.runtime.sendMessage(import.meta.env.WXT_DOCKER === "1"
+                    && sessionStore?.getItem('fgcClaimAlreadyOwned') === '1'
+                    ? { target: 'background', action: 'epicClaimed', data: { owned: true } }
+                    : { target: 'background', action: 'epicClaimed' });
             } catch (error: unknown) {
                 console.error('[claimer] Could not record the claim:', error);
             }

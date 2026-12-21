@@ -3498,6 +3498,8 @@ describe('getEpicGamesList claiming', () => {
   });
 
   afterEach(() => {
+    // The Docker build's switch is on for one test below only.
+    dockerBuild.on = false;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -3836,6 +3838,7 @@ describe('getEpicGamesList claiming', () => {
   // now. A tab that found the game in the library already records it the same
   // way, and says so, so nothing is announced for it.
   it('announces the claim a tab confirmed, and nothing for a game that was already in the library', async () => {
+    dockerBuild.on = true;
     const { runner } = epicRunner();
     vi.mocked(notifyClaimed).mockClear();
 
@@ -5197,10 +5200,13 @@ describe('the start-up notice in the Docker build', () => {
     expect(noticeOf('started')).toMatchObject({ build: '200' });
   });
 
-  it('sends no build number in the store build', async () => {
+  // Nothing goes to the notifier from a build that has none: the store build's
+  // minifier takes the call out of the bundle entirely (docker/README.md has
+  // the store bundle's SHA-256), so the test reads the code, not just a guard.
+  it('sends nothing at all in the store build', async () => {
     await Object.create(background).main();
 
-    expect(noticeOf('started')).toMatchObject({ build: '' });
+    expect(vi.mocked(dockerNotify)).not.toHaveBeenCalled();
   });
 
   // The popup asks this as it opens, and reloads the extension when the answer
